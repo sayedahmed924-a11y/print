@@ -11,7 +11,7 @@ class App:
         self.root,self.stop=root,threading.Event()
         self.lock=threading.RLock()
         self.server=None; self.printers=[]; self.last_ack=0
-        self.connected=False; self.last_health=False
+        self.connected=False; self.last_health=False; self.last_health_check=0
         self.device=socket.gethostname()
         root.title("Print Tunnel V3 - Client"); root.geometry("590x460")
         root.protocol("WM_DELETE_WINDOW",self.close)
@@ -83,14 +83,20 @@ class App:
                 server=self.server
                 alive=time.time()-self.last_ack<=ONLINE_TIMEOUT
             if server and alive:
-                healthy=self.check_tcp(server)
-                with self.lock:
-                    self.last_health=healthy
-                    self.connected=bool(alive and healthy)
+                if now-self.last_health_check>=HEALTH_SECONDS:
+                    healthy=self.check_tcp(server)
+                    self.last_health_check=time.time()
+                    with self.lock:
+                        self.last_health=healthy
+                        self.connected=bool(alive and healthy)
+                else:
+                    with self.lock:
+                        self.connected=bool(alive and self.last_health)
             else:
                 with self.lock:
                     self.connected=False
                     self.last_health=False
+                self.last_health_check=0
             self.stop.wait(1.0)
         sock.close()
 
