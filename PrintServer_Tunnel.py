@@ -15,6 +15,8 @@ import threading
 import time
 import tkinter as tk
 import uuid
+import ssl
+from print_tunnel_protocol import JobLedger, ensure_token, receive_job, send_ack
 from ctypes import wintypes
 from tkinter import scrolledtext
 
@@ -22,6 +24,9 @@ DISCOVERY_PORT = 9102
 FIRST_PRINTER_PORT = 9200
 PORT_COUNT = 100
 CACHE_DIR = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "PrintTunnel", "jobs")
+STATE_DIR = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "PrintTunnel")
+TOKEN_PATH = os.path.join(STATE_DIR, "server.token")
+DATABASE_PATH = os.path.join(STATE_DIR, "jobs.sqlite3")
 MAX_JOB_BYTES = 1024 * 1024 * 1024
 BEACON_INTERVAL = 1.5
 
@@ -133,6 +138,10 @@ class PrintServerApp:
         self.refresh_lock = threading.Lock()
         self.refresh_in_progress = False
         self.spooler = PrintSpooler()
+        self.token = ensure_token(TOKEN_PATH)
+        self.ledger = JobLedger(DATABASE_PATH)
+        self.ledger.mark_interrupted()
+        self.ssl_context = self.create_tls_context()
 
         tk.Label(root, text="Print Tunnel Server", font=("Arial", 16, "bold")).pack(pady=8)
         self.status = tk.Label(root, text="Starting printer discovery...", bg="#ffc107", pady=8)
@@ -149,6 +158,19 @@ class PrintServerApp:
         self.root.after(1000, self.drain_events)
         self.root.after(2500, self.setup_tray)
         self.root.after(30000, self.schedule_printer_refresh)
+
+    def create_tls_context(self):
+        cert_path = os.path.join(STATE_DIR, "server.crt")
+        key_path = os.path.join(STATE_DIR, "server.key")
+        if not (os.path.isfile(cert_path) and os.path.isfile(key_path)):
+            raise RuntimeError(
+                "TLS certificate is missing. Create server.crt and server.key in "
+                + STATE_DIR + " before starting the secure server."
+            )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(certfile=cert_path, keyfile=key_path)
+        return context
 
     def log(self, message):
         self.events.put(("log", f"[{time.strftime('%H:%M:%S')}] {message}"))
@@ -186,9 +208,9 @@ class PrintServerApp:
                     self.queues[port] = queue.Queue()
                     # Recover complete jobs left on disk after an unexpected shutdown.
                     prefix = f"{port}_"
-                    for cached_name in sorted(os.listdir(CACHE_DIR)):
-                        if cached_name.startswith(prefix) and cached_name.endswith(".raw"):
-                            self.queues[port].put(os.path.join(CACHE_DIR, cached_name))
+                    for job_id, job_port, _name, _path, _status in self.ledger.pending():
+                        if job_port == port:
+                            self.queues[port].put(job_id)
                     threading.Thread(target=self.print_worker, args=(entry,), daemon=True).start()
                     threading.Thread(target=self.tcp_listener, args=(entry,), daemon=True).start()
             self.printers = current
@@ -220,7 +242,8 @@ class PrintServerApp:
         while not self.stop_event.is_set():
             payload = {
                 "protocol": "print-tunnel",
-                "version": 2,
+                "version": 3,
+                "secure_transport": "TLS1.2+",
                 "server_id": self.server_id,
                 "hostname": self.hostname,
                 "printers": self.printers,
@@ -258,33 +281,46 @@ class PrintServerApp:
                     server.close()
 
     def receive_job(self, conn, address, printer):
-        path = os.path.join(CACHE_DIR, f"{printer['port']}_{time.time_ns()}.part")
-        total = 0
         try:
-            conn.settimeout(60)
-            with conn, open(path, "wb") as stream:
-                while True:
-                    data = conn.recv(65536)
-                    if not data:
-                        break
-                    total += len(data)
-                    if total > MAX_JOB_BYTES:
-                        raise ValueError("Print job exceeds 1 GB limit")
-                    stream.write(data)
-            if total == 0:
-                os.remove(path)
-                return
-            final_path = path[:-5] + ".raw"
-            os.replace(path, final_path)
-            self.queues[printer["port"]].put(final_path)
-            self.log(f"Received {total:,} bytes from {address[0]} for [{printer['name']}].")
+            with conn:
+                conn.settimeout(120)
+                with self.ssl_context.wrap_socket(conn, server_side=True) as secure:
+                    result = receive_job(secure, self.token, self.ledger, CACHE_DIR, printer)
+                    send_ack(secure, result)
+                    self.log(
+                        f"Authenticated job {result['job_id']} from {address[0]}: "
+                        f"{result['status']} for [{printer['name']}]."
+                    )
+                    if not result["duplicate"] and result["status"] == "RECEIVED":
+                        self.queues[printer["port"]].put(result["job_id"])
         except Exception as exc:
-            self.log(f"Receive error for [{printer['name']}]: {exc}")
+            self.log(f"Secure receive failed for [{printer['name']}] from {address[0]}: {exc}")
+
+    def print_worker(self, printer):
+        work_queue = self.queues[printer["port"]]
+        while not self.stop_event.is_set():
             try:
-                if os.path.exists(path):
+                job_id = work_queue.get(timeout=1)
+            except queue.Empty:
+                continue
+            try:
+                rows = [row for row in self.ledger.pending() if row[0] == job_id]
+                if not rows:
+                    continue
+                _, _, _, path, _ = rows[0]
+                self.ledger.update(job_id, "PRINTING")
+                self.spooler.print_raw_file(printer["name"], path)
+                self.ledger.update(job_id, "SUBMITTED_TO_WINDOWS")
+                self.log(f"Job {job_id} submitted to Windows spooler for [{printer['name']}].")
+                try:
                     os.remove(path)
-            except OSError:
-                pass
+                except OSError:
+                    pass
+            except Exception as exc:
+                self.ledger.update(job_id, "NEEDS_REVIEW", str(exc))
+                self.log(f"Job {job_id} needs review for [{printer['name']}]: {exc}")
+            finally:
+                work_queue.task_done()
 
     def print_worker(self, printer):
         work_queue = self.queues[printer["port"]]
