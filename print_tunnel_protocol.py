@@ -111,8 +111,10 @@ class JobLedger:
     def accept(self, job_id, printer_port, printer_name, path, length, digest):
         now = time.time()
         with self.lock, self.connect() as db:
-            existing = db.execute("SELECT status, sha256 FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            existing = db.execute("SELECT status, sha256, printer_port FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             if existing:
+                if existing[2] != printer_port:
+                    raise ValueError("Job ID collision: printer target differs from the previously accepted job")
                 if not hmac.compare_digest(existing[1], digest):
                     raise ValueError("Job ID collision: digest does not match the previously accepted job")
                 return {"job_id": job_id, "status": existing[0], "duplicate": True}
