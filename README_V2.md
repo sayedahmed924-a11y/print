@@ -71,3 +71,11 @@ python PrintTunnel_LAN_Diagnostic.py --self-test
 ```
 
 GitHub Actions also compiles the Python files on Windows with Python 3.8 and runs the protocol self-test. This automated check is not a substitute for the multi-PC LAN test above.
+
+
+## Adaptive self-healing discovery (connection engine)
+- A client now actively sends a UDP broadcast HELLO probe even before it has learned the server address. This recovers discovery when a beacon is missed during startup or a network transition.
+- Broadcast probes use exponential backoff (1.0s × 1.7, capped at 12s) with 20% jitter to reduce synchronized LAN bursts when many PCs start together.
+- Any valid server BEACON or ACK resets the discovery schedule immediately; the existing direct HELLO heartbeat and TCP health check remain active.
+- Server ACK responses now include each printer's driver name, matching the BEACON payload so client queue synchronization receives complete metadata.
+- Unit test: `python -m unittest test_printtunnel_discovery.py`.
