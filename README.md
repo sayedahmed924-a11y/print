@@ -2,15 +2,20 @@
 
 Windows LAN printer sharing over a local network. Each USB printer remains attached to its own Windows server computer; multiple clients can discover and use printers from multiple servers.
 
-## Architecture (protocol v2)
+## Architecture (protocol v3 - secure bridge)
 
 - UDP 9102: automatic server discovery and heartbeat.
-- TCP 9200-9299: one RAW print endpoint per printer on each server.
+- UDP 9102: version 3 discovery beacons.
+- TCP 9200-9299: one TLS-protected framed job endpoint per printer on each server.
+- The client installs a Windows printer port to 127.0.0.1; a local bridge captures the RAW stream, persists it, then forwards it using TLS.
 - Each server advertises its stable server ID, IP (from the UDP sender), printer name, installed Windows driver name, and dedicated TCP port.
 - The client lists printers from every live server and creates a Windows Standard TCP/IP port for the selected printer.
 - A separate queue and worker per printer prevents one printer's jobs from being routed to another printer.
 - Each printer queue processes jobs sequentially; multiple clients can submit jobs concurrently.
-- Temporary job files are written first and renamed only after the full TCP stream is received.
+- Job frames include a UUID, printer target, byte length, SHA-256 digest and HMAC-SHA256 authentication.
+- The server stores each accepted job in SQLite (WAL + FULL synchronous) and acknowledges durable receipt only after the file is flushed and the ledger entry is committed.
+- Repeated submissions with the same UUID and digest are deduplicated; mismatched payloads are rejected.
+- The client keeps a local durable spool and retries failed network transfers using the same job UUID.
 
 ## Requirements
 
@@ -75,3 +80,39 @@ Use `-Role client` on client computers. To remove automatic startup, delete the 
 - The client expires servers that stop sending heartbeats and displays the status/queue fields reported by Windows.
 
 Windows status values are driver/spooler reports. They do not guarantee accurate toner/ink levels or identify every physical fault; those details require a model-specific vendor interface.
+
+
+## Secure transport setup (protocol v3)
+
+Install dependencies on both server and client computers:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+On first server startup, Print Tunnel generates a self-signed TLS certificate and a random 256-bit-class URL-safe authentication token under:
+
+`C:\ProgramData\PrintTunnel\server.crt`
+`C:\ProgramData\PrintTunnel\server.key`
+`C:\ProgramData\PrintTunnel\server.token`
+
+**Provision each client securely before installing a shared printer:**
+
+1. Transfer `server.crt` and `server.token` to the client using a trusted offline method or an authenticated administrative file share. Do not send the token over an untrusted channel.
+2. On the client, create `C:\ProgramData\PrintTunnel\`.
+3. Save the certificate as `server.crt` and the token as `client.token` in that folder. Do not rename the token to `server.token` on the client.
+4. Run the client app, select the discovered printer and install it. The Windows printer queue points to a local loopback port; the local bridge encrypts and authenticates the outgoing job.
+5. Repeat the certificate/token provisioning for each independent server. Each server has its own token and certificate.
+
+The client trusts the exact copied self-signed certificate as its TLS trust anchor. Protect the server private key and token with Windows ACLs and administrator-only access. Rotate the token/certificate by provisioning the replacement securely to all clients and restarting the server and bridges.
+
+## Delivery semantics and limitations
+
+- A server ACK with status `RECEIVED` means the complete job was hash-verified and durably recorded in the server ledger. It does **not** mean paper has physically emerged.
+- If a connection fails before the ACK, the client retries the same UUID. The server deduplicates it if it was already committed.
+- If the server crashes while a job is in `PRINTING`, it is marked `NEEDS_REVIEW` and is not automatically replayed. Check the physical printer before manually retrying.
+- No software-only protocol can guarantee exactly-once physical printing across power loss at the printer/spooler boundary. This design avoids blind retries and exposes ambiguous jobs for review rather than risking duplicate pages.
+- TLS 1.2 or newer encrypts transport. HMAC-SHA256 authenticates jobs. The discovery beacon itself is not authenticated; clients must use only trusted LANs and securely provisioned certificates/tokens.
+- The local proxy is a background process and must remain running while printing. The startup installer adds a separate bridge shortcut for client computers.
+- Windows printer drivers must be installed locally on each client and must output a RAW-compatible printer language for this forwarding mode.
+- This version has not yet been validated against your physical printer models. Test a short page, a multi-page document, concurrent clients, cable/network loss and server restart before production use.
