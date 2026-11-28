@@ -22,9 +22,10 @@ class AdaptiveDiscoveryTests(unittest.TestCase):
         scheduler = AdaptiveDiscovery(base_interval=1, max_interval=8, jitter=0, rng=FixedRandom())
         scheduler.mark_probe(0)
         scheduler.mark_probe(1)
-        scheduler.mark_success()
+        scheduler.mark_success(2.0)
         self.assertEqual(scheduler.interval, 1)
-        self.assertTrue(scheduler.due(1.01))
+        self.assertFalse(scheduler.due(2.99))
+        self.assertTrue(scheduler.due(3.0))
 
     def test_invalid_bounds(self):
         with self.assertRaises(ValueError):
