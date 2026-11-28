@@ -35,6 +35,17 @@ def installed_printers():
     except Exception:
         return []
 
+def installed_printer_details():
+    try:
+        raw=subprocess.check_output(["powershell","-NoProfile","-Command",
+            "Get-WmiObject Win32_Printer | Select-Object Name,DriverName | ConvertTo-Json -Compress"],
+            stderr=subprocess.STDOUT)
+        data=json.loads(raw.decode("utf-8","replace"))
+        if isinstance(data,dict): data=[data]
+        return {str(x.get("Name")):str(x.get("DriverName") or "") for x in data if x.get("Name")}
+    except Exception:
+        return {}
+
 def local_ip():
     s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
     try:
@@ -159,7 +170,7 @@ class App:
         self.details=tk.Text(root,height=4,wrap="word"); self.details.pack(fill="x",padx=10,pady=(2,8))
         self.table.bind("<<TreeviewSelect>>",self.show_details)
         ttk.Label(root,text="Tip: 'Uncertain' means the server stopped during submission. Check the printer before retrying to avoid duplicates.").pack(anchor="w",padx=12,pady=(0,8))
-        self.printers=[]; self.routes={}; self.used_slots=set()
+        self.printers=[]; self.routes={}; self.used_slots=set(); self.printer_drivers={}
         self.sync_printers(force=True)
         root.after(5000,self.periodic_printer_scan)
         if not self.printers: self.log("No installed printers detected.")
@@ -180,6 +191,7 @@ class App:
 
     def sync_printers(self,force=False):
         current=installed_printers()
+        self.printer_drivers=installed_printer_details()
         if current==self.printers and not force: return
         added=[n for n in current if n not in self.printers]
         removed=[n for n in self.printers if n not in current]
@@ -306,7 +318,7 @@ class App:
                 if now>=next_beacon:
                     try:
                         msg={"type":"BEACON","protocol":3,"server":local_ip(),
-                             "printers":[{"name":n,"port":p} for p,n in self.routes.items()]}
+                             "printers":[{"name":n,"port":p,"driver":self.printer_drivers.get(n,"")} for p,n in self.routes.items()]}
                         sock.sendto(json.dumps(msg).encode("utf-8"),("255.255.255.255",UDP_PORT))
                     except Exception as exc: self.log("Discovery broadcast error: %s"%exc)
                     next_beacon=now+1.0
