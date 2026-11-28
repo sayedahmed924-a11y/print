@@ -29,8 +29,9 @@ def load_token(config):
 
 
 class ClientBridge:
-    def __init__(self, config):
+    def __init__(self, config, config_path=None):
         self.config = config
+        self.config_path = config_path
         self.jobs = queue.Queue()
         os.makedirs(SPOOL_DIR, exist_ok=True)
         self.token = load_token(config)
@@ -127,6 +128,13 @@ class ClientBridge:
                 self.jobs.task_done()
 
     def send_one(self, path):
+        if self.config_path and os.path.isfile(self.config_path):
+            with open(self.config_path, "r", encoding="utf-8") as stream:
+                latest_config = json.load(stream)
+            if (latest_config.get("server_id") != self.config.get("server_id") or
+                    int(latest_config.get("remote_port", -1)) != int(self.config["remote_port"])):
+                raise ValueError("Refusing bridge endpoint update with a different server/printer identity")
+            self.config = latest_config
         meta_path = path + ".json"
         with open(meta_path, "r", encoding="utf-8") as stream:
             meta = json.load(stream)
@@ -170,7 +178,7 @@ def main():
             try:
                 with open(os.path.join(CONFIG_DIR, name), "r", encoding="utf-8") as stream:
                     config = json.load(stream)
-                bridges.append(ClientBridge(config))
+                bridges.append(ClientBridge(config, os.path.join(CONFIG_DIR, name)))
                 started.add(name)
             except Exception as exc:
                 print(f"Cannot start local bridge for {name}: {exc}")
