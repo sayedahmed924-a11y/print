@@ -1,0 +1,89 @@
+name: Build Print Tunnel Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/windows-exe-packaging
+  pull_request:
+    branches:
+      - feature/reliable-secure-print-protocol
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build server and client executables
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build server executable
+        shell: cmd
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name PrintTunnel_Server
+          --collect-all cryptography
+          --collect-all PIL
+          --collect-all pystray
+          --hidden-import print_tunnel_protocol
+          --hidden-import print_tunnel_identity
+          --hidden-import print_tunnel_auth
+          PrintServer_Tunnel.py
+
+      - name: Build client executable
+        shell: cmd
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name PrintTunnel_Client
+          --collect-all cryptography
+          --collect-all PIL
+          --collect-all pystray
+          --hidden-import print_tunnel_protocol
+          --hidden-import print_tunnel_client_deployment
+          --hidden-import print_tunnel_health
+          --hidden-import print_tunnel_client_proxy
+          PrintClient_Tunnel.py
+
+      - name: Verify executable files
+        shell: pwsh
+        run: |
+          $files = @(
+            "dist/PrintTunnel_Server.exe",
+            "dist/PrintTunnel_Client.exe"
+          )
+          foreach ($file in $files) {
+            if (-not (Test-Path $file)) {
+              throw "Build output missing: $file"
+            }
+            $item = Get-Item $file
+            if ($item.Length -lt 100000) {
+              throw "Executable looks unexpectedly small: $file ($($item.Length) bytes)"
+            }
+            Write-Host "$($item.Name): $($item.Length) bytes"
+          }
+
+      - name: Upload EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrintTunnel-Windows-EXE
+          path: |
+            dist/PrintTunnel_Server.exe
+            dist/PrintTunnel_Client.exe
+          if-no-files-found: error
+          retention-days: 14
