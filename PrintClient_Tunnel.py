@@ -38,6 +38,7 @@ class PrintClientApp:
         self.stop_event = threading.Event()
         self.auto_install_pending = set()
         self.auto_install_done = set()
+        self.auto_install_attempted = set()
         self.auto_install_lock = threading.Lock()
 
         tk.Label(root, text="Print Tunnel Client", font=("Arial", 16, "bold")).pack(pady=8)
@@ -151,9 +152,10 @@ class PrintClientApp:
         for printer in printers:
             key = (server_id, int(printer["port"]))
             with self.auto_install_lock:
-                if key in self.auto_install_pending or key in self.auto_install_done:
+                if key in self.auto_install_pending or key in self.auto_install_attempted:
                     continue
                 self.auto_install_pending.add(key)
+                self.auto_install_attempted.add(key)
             threading.Thread(
                 target=self.deploy_printer,
                 args=(snapshot, printer, True, key),
