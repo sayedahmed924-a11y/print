@@ -130,7 +130,7 @@ class JobStore:
 class App:
     def __init__(self,root):
         self.root,self.stop=root,threading.Event()
-        self.logs=queue.Queue(); self.clients={}; os.makedirs(CACHE,exist_ok=True)
+        self.logs=queue.Queue(); self.clients={}; self.clients_lock=threading.RLock(); os.makedirs(CACHE,exist_ok=True)
         self.store=JobStore()
         root.title("Print Tunnel V2.2 - Server Dashboard"); root.geometry("1120x680")
         root.protocol("WM_DELETE_WINDOW",self.close)
@@ -197,11 +197,13 @@ class App:
         self.summary.configure(text=self.job_summary+" | Connected clients: %d"%len(self.clients))
         for item in self.client_table.get_children(): self.client_table.delete(item)
         now=time.time()
-        for ip,info in list(self.clients.items()):
-            age=now-info["last_seen"]
-            if age>6:
-                del self.clients[ip]
-                continue
+        with self.clients_lock:
+            live=list(self.clients.items())
+            for ip,info in live:
+                if now-info["last_seen"]>6:
+                    self.clients.pop(ip,None)
+            live=list(self.clients.items())
+        for ip,info in live:
             self.client_table.insert("","end",values=(ip,info["device"],time.strftime("%H:%M:%S",time.localtime(info["last_seen"]))))
 
     def refresh_clients(self):
@@ -281,7 +283,8 @@ class App:
                     packet=json.loads(data.decode("utf-8"))
                     if packet.get("type")=="HELLO" and packet.get("protocol")==3:
                         device=str(packet.get("device") or addr[0])[:128]
-                        self.clients[addr[0]]={"device":device,"last_seen":time.time()}
+                        with self.clients_lock:
+                            self.clients[addr[0]]={"device":device,"last_seen":time.time()}
                         response={"type":"ACK","protocol":3,"server":local_ip(),
                                   "printers":[{"name":n,"port":p} for p,n in self.routes.items()]}
                         sock.sendto(json.dumps(response).encode("utf-8"),addr)
