@@ -8,6 +8,7 @@ import socket
 import sqlite3
 import struct
 import tempfile
+from contextlib import contextmanager
 import time
 import uuid
 
@@ -96,10 +97,19 @@ class JobLedger:
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at)")
 
+    @contextmanager
     def connect(self):
+        """Yield a SQLite connection and always close its file handle (important on Windows)."""
         db = sqlite3.connect(self.database_path, timeout=30)
-        db.execute("PRAGMA synchronous=FULL")
-        return db
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def get(self, job_id):
         with self.lock, self.connect() as db:
