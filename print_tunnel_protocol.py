@@ -184,7 +184,9 @@ def receive_job(sock, token, ledger, cache_dir, printer):
         actual = digest.hexdigest()
         if not hmac.compare_digest(actual, digest_expected):
             raise ValueError("Print job SHA-256 verification failed")
-        final_path = os.path.join(cache_dir, f"{port}_{job_id}.raw")
+        # Keep each incoming attempt in a unique file. A duplicate UUID must never
+        # overwrite or delete the original queued file.
+        final_path = temp_path[:-5] + ".raw"
         os.replace(temp_path, final_path)
         result = ledger.accept(job_id, port, printer["name"], final_path, length, actual)
         if result["duplicate"]:
