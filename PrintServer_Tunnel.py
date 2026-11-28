@@ -127,8 +127,11 @@ class PrintServerApp:
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.printers = []
+        self.printer_ports = {}
         self.queues = {}
         self.listeners = {}
+        self.refresh_lock = threading.Lock()
+        self.refresh_in_progress = False
         self.spooler = PrintSpooler()
 
         tk.Label(root, text="Print Tunnel Server", font=("Arial", 16, "bold")).pack(pady=8)
@@ -140,36 +143,59 @@ class PrintServerApp:
         self.log_box.pack(fill="both", expand=True, padx=12, pady=8)
         tk.Button(root, text="Hide to background", command=self.hide_window).pack(pady=4)
 
-        self.refresh_printers()
+        threading.Thread(target=self.refresh_printers, daemon=True).start()
         threading.Thread(target=self.broadcast_loop, daemon=True).start()
         threading.Thread(target=self.ui_event_loop, daemon=True).start()
         self.root.after(1000, self.drain_events)
         self.root.after(2500, self.setup_tray)
+        self.root.after(30000, self.schedule_printer_refresh)
 
     def log(self, message):
         self.events.put(("log", f"[{time.strftime('%H:%M:%S')}] {message}"))
 
+    def schedule_printer_refresh(self):
+        if not self.stop_event.is_set() and not self.refresh_in_progress:
+            self.refresh_in_progress = True
+            threading.Thread(target=self.refresh_printers, daemon=True).start()
+        if not self.stop_event.is_set() and self.root.winfo_exists():
+            self.root.after(30000, self.schedule_printer_refresh)
+
     def refresh_printers(self):
+        if not self.refresh_lock.acquire(blocking=False):
+            self.refresh_in_progress = False
+            return
         try:
-            items = powershell_json("Get-Printer | Select-Object Name,DriverName | ConvertTo-Json -Compress")
+            items = powershell_json("Get-Printer | Select-Object Name,DriverName,PrinterStatus,JobCount,WorkOffline | ConvertTo-Json -Compress")
             items = [p for p in items if p.get("Name") and p.get("DriverName")]
-            used = set()
-            self.printers = []
+            used = set(self.printer_ports.values())
+            current = []
             for item in sorted(items, key=lambda x: x["Name"].casefold()):
                 name = item["Name"]
-                port = stable_port(name, used)
-                entry = {"name": name, "driver": item["DriverName"], "port": port}
-                self.printers.append(entry)
+                if name in self.printer_ports:
+                    port = self.printer_ports[name]
+                else:
+                    port = stable_port(name, used)
+                    self.printer_ports[name] = port
+                status = "Offline" if item.get("WorkOffline") else str(item.get("PrinterStatus", "Unknown"))
+                entry = {
+                    "name": name, "driver": item["DriverName"], "port": port,
+                    "status": status, "jobs": int(item.get("JobCount") or 0)
+                }
+                current.append(entry)
                 if port not in self.queues:
                     self.queues[port] = queue.Queue()
                     threading.Thread(target=self.print_worker, args=(entry,), daemon=True).start()
                     threading.Thread(target=self.tcp_listener, args=(entry,), daemon=True).start()
+            self.printers = current
             self.events.put(("printers", None))
             self.log(f"Detected {len(self.printers)} installed printer(s).")
             self.open_firewall()
         except Exception as exc:
             self.log(f"Printer detection failed: {exc}")
-            self.events.put(("status", "No printer detected - check Windows printer installation"))
+            self.events.put(("status", "Printer scan failed - check Windows Print Spooler"))
+        finally:
+            self.refresh_in_progress = False
+            self.refresh_lock.release()
 
     def open_firewall(self):
         command = (
@@ -287,7 +313,7 @@ class PrintServerApp:
                 elif kind == "printers":
                     self.printer_list.delete(0, tk.END)
                     for p in self.printers:
-                        self.printer_list.insert(tk.END, f"{p['name']}  |  TCP {p['port']}  |  {p['driver']}")
+                        self.printer_list.insert(tk.END, f"{p['name']}  |  {p['status']}  |  Jobs: {p['jobs']}  |  TCP {p['port']}")
                     self.status.configure(text=f"Broadcasting | {len(self.printers)} printer(s)", bg="#198754", fg="white")
                 elif kind == "status":
                     self.status.configure(text=value, bg="#dc3545", fg="white")
