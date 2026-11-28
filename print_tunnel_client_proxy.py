@@ -40,8 +40,8 @@ class ClientBridge:
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.worker = threading.Thread(target=self.send_worker, daemon=True)
         self.worker.start()
-        for name in os.listdir(SPOOL_DIR):
-            if name.endswith(".job") and os.path.isfile(os.path.join(SPOOL_DIR, name + ".json")):
+        for name in os.listdir(self.spool_dir):
+            if name.endswith(".job") and os.path.isfile(os.path.join(self.spool_dir, name + ".json")):
                 self.jobs.put(os.path.join(self.spool_dir, name))
             elif name.endswith(".job"):
                 # An interrupted capture has no complete metadata and is not safe to send.
