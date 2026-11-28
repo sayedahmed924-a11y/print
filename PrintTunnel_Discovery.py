@@ -27,6 +27,6 @@ class AdaptiveDiscovery:
         self.next_probe = float(now) + max(0.05, delay)
         self.interval = min(self.max_interval, self.interval * 1.7)
 
-    def mark_success(self):
+    def mark_success(self, now):
         self.interval = self.base_interval
-        self.next_probe = 0.0
+        self.next_probe = float(now) + self.base_interval
