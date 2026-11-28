@@ -34,6 +34,20 @@ $Shortcut.WorkingDirectory = $Root
 $Shortcut.Description = "Start Print Tunnel $Role automatically when this Windows user signs in"
 $Shortcut.Save()
 
+if ($Role -eq "client") {
+    $ProxyScript = Join-Path $Root "print_tunnel_client_proxy.py"
+    if (Test-Path $ProxyScript) {
+        $ProxyShortcutPath = Join-Path $StartupFolder "Print Tunnel Secure Bridge.lnk"
+        $ProxyShortcut = $Shell.CreateShortcut($ProxyShortcutPath)
+        $ProxyShortcut.TargetPath = $PythonExe
+        $ProxyShortcut.Arguments = '"' + $ProxyScript + '"'
+        $ProxyShortcut.WorkingDirectory = $Root
+        $ProxyShortcut.Description = "Start the secure local print bridge at Windows sign-in"
+        $ProxyShortcut.Save()
+        Write-Host "Secure bridge startup shortcut created: $ProxyShortcutPath" -ForegroundColor Green
+    }
+}
+
 Write-Host "Startup shortcut created: $ShortcutPath" -ForegroundColor Green
 Write-Host "The application starts when this Windows user signs in."
 Write-Host "To remove it, delete the shortcut above from the Startup folder."
