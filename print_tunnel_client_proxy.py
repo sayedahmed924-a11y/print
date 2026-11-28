@@ -39,6 +39,7 @@ class ClientBridge:
         os.makedirs(self.spool_dir, exist_ok=True)
         self.context = ssl.create_default_context(cafile=config["ca_file"])
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.load_cert_chain(certfile=config["client_cert_file"], keyfile=config["client_key_file"])
         self.worker = threading.Thread(target=self.send_worker, daemon=True)
         self.worker.start()
         for name in os.listdir(self.spool_dir):
@@ -103,7 +104,8 @@ class ClientBridge:
                 with open(meta_path, "w", encoding="utf-8") as stream:
                     json.dump({
                         "job_id": job_id, "length": total, "sha256": digest.hexdigest(),
-                        "printer_port": int(self.config["remote_port"])
+                        "printer_port": int(self.config["remote_port"]),
+                        "printer_id": self.config["printer_id"]
                     }, stream)
                 self.jobs.put(path)
             else:
@@ -140,7 +142,8 @@ class ClientBridge:
             meta = json.load(stream)
         job_id = meta["job_id"]
         signature = calculate_hmac(
-            self.token, job_id, meta["printer_port"], meta["length"], meta["sha256"]
+            self.token, job_id, meta["printer_port"], meta["length"], meta["sha256"],
+            meta["printer_id"]
         )
         header = dict(meta, hmac=signature)
         raw = socket.create_connection(
