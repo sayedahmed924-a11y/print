@@ -39,7 +39,10 @@ class ClientBridge:
         os.makedirs(self.spool_dir, exist_ok=True)
         self.context = ssl.create_default_context(cafile=config["ca_file"])
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.context.load_cert_chain(certfile=config["client_cert_file"], keyfile=config["client_key_file"])
+        client_cert = config.get("client_cert_file")
+        client_key = config.get("client_key_file")
+        if client_cert and client_key and os.path.isfile(client_cert) and os.path.isfile(client_key):
+            self.context.load_cert_chain(certfile=client_cert, keyfile=client_key)
         self.worker = threading.Thread(target=self.send_worker, daemon=True)
         self.worker.start()
         for name in os.listdir(self.spool_dir):
