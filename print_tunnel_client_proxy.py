@@ -7,6 +7,7 @@ import socket
 import ssl
 import threading
 import time
+import msvcrt
 import uuid
 
 from print_tunnel_protocol import calculate_hmac, receive_ack, send_frame
@@ -128,15 +129,26 @@ class ClientBridge:
 
 def main():
     os.makedirs(CONFIG_DIR, exist_ok=True)
+    os.makedirs(ROOT, exist_ok=True)
+    lock_file = open(os.path.join(ROOT, "client_proxy.lock"), "a+b")
+    try:
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return
+    started = set()
     bridges = []
-    for name in os.listdir(CONFIG_DIR):
-        if name.endswith(".json"):
-            with open(os.path.join(CONFIG_DIR, name), "r", encoding="utf-8") as stream:
-                config = json.load(stream)
-            bridges.append(ClientBridge(config))
-    if not bridges:
-        raise SystemExit("No configured printers. Install a printer from Print Tunnel Client first.")
-    threading.Event().wait()
+    while True:
+        for name in os.listdir(CONFIG_DIR):
+            if not name.endswith(".json") or name in started:
+                continue
+            try:
+                with open(os.path.join(CONFIG_DIR, name), "r", encoding="utf-8") as stream:
+                    config = json.load(stream)
+                bridges.append(ClientBridge(config))
+                started.add(name)
+            except Exception as exc:
+                print(f"Cannot start local bridge for {name}: {exc}")
+        time.sleep(5)
 
 
 if __name__ == "__main__":
