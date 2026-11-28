@@ -6,7 +6,7 @@ from print_tunnel_health import ServerHealthMonitor
 class ServerHealthTests(unittest.TestCase):
     def test_server_expires_after_timeout(self):
         monitor = ServerHealthMonitor(timeout_seconds=5)
-        self.assertEqual(monitor.seen("server-a", 10), "reconnected")
+        self.assertEqual(monitor.seen("server-a", 10), "discovered")
         self.assertEqual(monitor.expire(14), [])
         self.assertEqual(monitor.expire(16), ["server-a"])
         self.assertFalse(monitor.is_online("server-a"))
