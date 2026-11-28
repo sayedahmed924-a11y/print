@@ -36,7 +36,8 @@ class App:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
             sock.settimeout(0.5)
         except Exception as exc:
-            self.root.after(0,lambda:self.set_offline("Cannot open discovery port: %s"%exc))
+            msg=str(exc)
+            self.root.after(0,lambda:self.set_offline("Cannot open discovery port: %s"%msg))
             sock.close(); return
         last_hello=0
         while not self.stop.is_set():
