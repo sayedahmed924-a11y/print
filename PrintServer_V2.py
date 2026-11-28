@@ -253,13 +253,15 @@ class App:
     def refresh_clients(self):
         if self.stop.is_set(): return
         now=time.time()
-        for ip,info in list(self.clients.items()):
-            if now-info["last_seen"]>6:
-                del self.clients[ip]
+        with self.clients_lock:
+            for ip,info in list(self.clients.items()):
+                if now-info["last_seen"]>6:
+                    self.clients.pop(ip,None)
+            live=list(self.clients.items())
         for item in self.client_table.get_children(): self.client_table.delete(item)
-        for ip,info in self.clients.items():
+        for ip,info in live:
             self.client_table.insert("","end",values=(ip,info["device"],time.strftime("%H:%M:%S",time.localtime(info["last_seen"]))))
-        self.summary.configure(text=getattr(self,"job_summary","Jobs")+" | Connected clients: %d"%len(self.clients))
+        self.summary.configure(text=getattr(self,"job_summary","Jobs")+" | Connected clients: %d"%len(live))
         self.root.after(1000,self.refresh_clients)
 
     def show_details(self,event=None):
