@@ -110,6 +110,20 @@ class JobStore:
         self.run("UPDATE jobs SET attempts=attempts+1,updated_at=? WHERE id=?",
                  (time.strftime("%Y-%m-%d %H:%M:%S"),jid))
 
+    def claim(self,jid):
+        with self.lock:
+            cur=self.db.execute("UPDATE jobs SET status='printing',attempts=attempts+1,updated_at=?,last_error='' WHERE id=? AND status='pending'",
+                                (time.strftime("%Y-%m-%d %H:%M:%S"),jid))
+            self.db.commit()
+            return cur.rowcount == 1
+
+    def cancel_pending(self,jid):
+        with self.lock:
+            cur=self.db.execute("UPDATE jobs SET status='cancelled',last_error='Cancelled by operator',updated_at=? WHERE id=? AND status IN ('pending','failed','uncertain')",
+                                (time.strftime("%Y-%m-%d %H:%M:%S"),jid))
+            self.db.commit()
+            return cur.rowcount == 1
+
     def close(self):
         with self.lock: self.db.close()
 
@@ -192,6 +206,8 @@ class App:
         jid,status,path=row[0],row[6],row[9]
         if status=="printing":
             messagebox.showwarning("Print Tunnel","This job is already being submitted."); return
+        if status=="done":
+            messagebox.showwarning("Print Tunnel","This job was accepted by Windows. Use the original application to print it again."); return
         if status=="uncertain" and not messagebox.askyesno("Possible duplicate","Check the physical printer and Windows queue first. Retry may print a duplicate. Continue?"):
             return
         if not os.path.isfile(path):
@@ -208,9 +224,10 @@ class App:
         if status in ("printing","done"):
             messagebox.showwarning("Print Tunnel","Only pending, failed, or uncertain jobs can be cancelled here."); return
         if not messagebox.askyesno("Cancel job","Cancel this saved print job?"): return
+        if not self.store.cancel_pending(jid):
+            messagebox.showwarning("Print Tunnel","The job has already started or changed status."); return
         try:
             if os.path.exists(path): os.remove(path)
-            self.store.update(jid,"cancelled","Cancelled by operator")
             self.refresh()
         except Exception as exc:
             messagebox.showerror("Print Tunnel",str(exc))
@@ -284,8 +301,8 @@ class App:
                 if not os.path.isfile(path):
                     self.store.update(jid,"failed","Saved job file missing")
                     self.logs.put("__REFRESH__"); continue
-                self.store.update(jid,"printing","")
-                self.store.attempt(jid)
+                if not self.store.claim(jid):
+                    continue
                 self.logs.put("__REFRESH__")
                 try:
                     spool_raw(printer,path,jid)
