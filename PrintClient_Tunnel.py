@@ -15,6 +15,7 @@ import sys
 import uuid
 from tkinter import messagebox
 from print_tunnel_client_deployment import build_config, launch_install
+from print_tunnel_health import ServerHealthMonitor
 
 DISCOVERY_PORT = 9102
 SERVER_TIMEOUT = 6.0
@@ -34,6 +35,7 @@ class PrintClientApp:
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
         self.servers = {}
         self.servers_lock = threading.Lock()
+        self.health = ServerHealthMonitor(SERVER_TIMEOUT)
         self.rows = []
         self.events = queue.Queue()
         self.stop_event = threading.Event()
@@ -87,14 +89,18 @@ class PrintClientApp:
                     if isinstance(p, dict) and p.get("name") and isinstance(p.get("port"), int)
                     and 9200 <= p["port"] <= 9299 and p.get("driver")
                 ]
+                seen_at = time.time()
+                presence = self.health.seen(server_id, seen_at)
                 with self.servers_lock:
                     self.servers[server_id] = {
                         "server_id": server_id,
                         "hostname": str(payload.get("hostname", address[0])),
                         "ip": address[0],
                         "printers": clean_printers,
-                        "last_seen": time.time()
+                        "last_seen": seen_at
                     }
+                if presence == "reconnected":
+                    self.events.put(("notice", f"Server {payload.get('hostname', address[0])} reconnected."))
                 self.events.put(("changed", None))
                 self.schedule_auto_install(server_id)
             except socket.timeout:
@@ -105,10 +111,12 @@ class PrintClientApp:
 
     def refresh_ui(self):
         now = time.time()
+        expired = self.health.expire(now)
         with self.servers_lock:
-            expired = [key for key, value in self.servers.items() if now - value["last_seen"] > SERVER_TIMEOUT]
             for key in expired:
-                del self.servers[key]
+                old = self.servers.pop(key, None)
+                if old:
+                    self.events.put(("notice", f"Server {old['hostname']} is offline or unreachable."))
             server_snapshot = list(self.servers.values())
         try:
             while True:
