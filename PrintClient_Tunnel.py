@@ -13,6 +13,7 @@ import hashlib
 import shutil
 import sys
 from tkinter import messagebox
+from print_tunnel_client_deployment import build_config, launch_install
 
 DISCOVERY_PORT = 9102
 SERVER_TIMEOUT = 6.0
@@ -35,6 +36,9 @@ class PrintClientApp:
         self.rows = []
         self.events = queue.Queue()
         self.stop_event = threading.Event()
+        self.auto_install_pending = set()
+        self.auto_install_done = set()
+        self.auto_install_lock = threading.Lock()
 
         tk.Label(root, text="Print Tunnel Client", font=("Arial", 16, "bold")).pack(pady=8)
         self.status = tk.Label(root, text="Searching for all Print Tunnel servers...", bg="#ffc107", pady=8)
@@ -87,6 +91,7 @@ class PrintClientApp:
                         "last_seen": time.time()
                     }
                 self.events.put(("changed", None))
+                self.schedule_auto_install(server_id)
             except socket.timeout:
                 continue
             except (ValueError, UnicodeDecodeError, OSError):
@@ -105,6 +110,8 @@ class PrintClientApp:
                 kind, value = self.events.get_nowait()
                 if kind == "error":
                     self.status.configure(text=value, bg="#dc3545", fg="white")
+                elif kind == "notice":
+                    self.status.configure(text=value, bg="#0d6efd", fg="white")
         except queue.Empty:
             pass
 
@@ -125,92 +132,68 @@ class PrintClientApp:
         if self.root.winfo_exists():
             self.root.after(1000, self.refresh_ui)
 
+    def schedule_auto_install(self, server_id):
+        """Install only printers belonging to a server with explicitly provisioned credentials."""
+        if os.path.exists(os.path.join(STATE_DIR, "auto_install.disabled")):
+            return
+        with self.servers_lock:
+            server = self.servers.get(server_id)
+            if not server:
+                return
+            snapshot = dict(server)
+            printers = list(server["printers"])
+        credential_dir = os.path.join(STATE_DIR, "servers", server_id)
+        if not (
+            os.path.isfile(os.path.join(credential_dir, "server.crt"))
+            and os.path.isfile(os.path.join(credential_dir, "server.token"))
+        ):
+            return
+        for printer in printers:
+            key = (server_id, int(printer["port"]))
+            with self.auto_install_lock:
+                if key in self.auto_install_pending or key in self.auto_install_done:
+                    continue
+                self.auto_install_pending.add(key)
+            threading.Thread(
+                target=self.deploy_printer,
+                args=(snapshot, printer, True, key),
+                daemon=True
+            ).start()
+
+    def deploy_printer(self, server, printer, automatic=False, key=None):
+        try:
+            config = build_config(server, printer, STATE_DIR)
+            launch_install(config, CONFIG_DIR, os.path.dirname(os.path.abspath(__file__)))
+            with self.auto_install_lock:
+                if key:
+                    self.auto_install_done.add(key)
+            self.events.put((
+                "notice",
+                f"Windows installation requested: {config['queue_name']}. Approve the administrator prompt if shown."
+            ))
+        except Exception as exc:
+            self.events.put(("notice", f"Printer deployment skipped/failed: {exc}"))
+        finally:
+            if key:
+                with self.auto_install_lock:
+                    self.auto_install_pending.discard(key)
+
     def install_selected(self):
         selected = self.listbox.curselection()
         if not selected:
             messagebox.showinfo("Print Tunnel", "Select a printer first.")
             return
         server, printer = self.rows[selected[0]]
-        queue_name = f"PT-{server['hostname']}-{printer['name']}"
-        port_name = f"PT_{server['server_id'][:8]}_{printer['port']}"
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        os.makedirs(STATE_DIR, exist_ok=True)
-        token_path = os.path.join(STATE_DIR, "client.token")
-        ca_path = os.path.join(STATE_DIR, "server.crt")
-        if not os.path.isfile(token_path) or not os.path.isfile(ca_path):
-            messagebox.showerror(
-                "Secure setup required",
-                "Before installing a printer, copy server.token as client.token and server.crt "
-                "from the print server into C:\\ProgramData\\PrintTunnel on this client. "
-                "Protect these files; the token authorizes printing."
-            )
-            return
-        digest = hashlib.sha256(f"{server['server_id']}:{printer['port']}".encode("utf-8")).digest()
-        local_port = 10000 + (int.from_bytes(digest[:4], "big") % 40000)
-        config = {
-            "server_ip": server["ip"],
-            "remote_port": printer["port"],
-            "local_port": local_port,
-            "ca_file": ca_path,
-            "queue_name": queue_name[:200],
-            "server_id": server["server_id"]
-        }
-        config_path = os.path.join(CONFIG_DIR, f"{server['server_id']}_{printer['port']}.json")
-        with open(config_path, "w", encoding="utf-8") as config_stream:
-            json.dump(config, config_stream, ensure_ascii=False, indent=2)
-        config_b64 = base64.b64encode(json.dumps(config, ensure_ascii=False).encode("utf-8")).decode("ascii")
-        script = r"""
-$ErrorActionPreference = 'Stop'
-$cfg = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('CONFIG_B64')) | ConvertFrom-Json
-$driver = Get-PrinterDriver -Name $cfg.driver -ErrorAction SilentlyContinue
-if (-not $driver) {
-    throw "Driver '$($cfg.driver)' is not installed on this client. Install the printer manufacturer's Windows driver, then try again."
-}
-$port = Get-PrinterPort -Name $cfg.port_name -ErrorAction SilentlyContinue
-if (-not $port) {
-    Add-PrinterPort -Name $cfg.port_name -PrinterHostAddress "127.0.0.1" -PortNumber ([int]$cfg.local_port)
-}
-$existing = Get-Printer -Name $cfg.queue_name -ErrorAction SilentlyContinue
-if ($existing) {
-    Set-Printer -Name $cfg.queue_name -PortName $cfg.port_name -DriverName $cfg.driver
-} else {
-    Add-Printer -Name $cfg.queue_name -PortName $cfg.port_name -DriverName $cfg.driver
-}
-Write-Output "SUCCESS: $($cfg.queue_name)"
-"""
-        config["port_name"] = port_name
-        config["driver"] = printer["driver"]
-        with open(config_path, "w", encoding="utf-8") as config_stream:
-            json.dump(config, config_stream, ensure_ascii=False, indent=2)
-        install_config = {
-            "driver": printer["driver"], "queue_name": queue_name[:200],
-            "port_name": port_name, "local_port": local_port
-        }
-        config_b64 = base64.b64encode(json.dumps(install_config).encode("utf-8")).decode("ascii")
-        script = script.replace("CONFIG_B64", config_b64)
-        encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-        try:
-            import ctypes
-            result = ctypes.windll.shell32.ShellExecuteW(
-                None, "runas", "powershell.exe",
-                f'-NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded}',
-                None, 1
-            )
-            if result <= 32:
-                raise OSError(f"Windows elevation failed (code {result})")
-            pythonw = shutil.which("pythonw.exe")
-            if not pythonw:
-                candidate = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-                pythonw = candidate if os.path.isfile(candidate) else sys.executable
-            proxy_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "print_tunnel_client_proxy.py")
-            subprocess.Popen([pythonw, proxy_script], cwd=os.path.dirname(proxy_script), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            messagebox.showinfo(
-                "Print Tunnel",
-                "The secure local print bridge was started and Windows administrator approval was requested. "
-                "The selected printer routes through the encrypted bridge."
-            )
-        except Exception as exc:
-            messagebox.showerror("Installation error", str(exc))
+        threading.Thread(
+            target=self.deploy_printer,
+            args=(server, printer, False, None),
+            daemon=True
+        ).start()
+        messagebox.showinfo(
+            "Print Tunnel",
+            "Printer installation is being prepared. The server must have its own trusted credentials "
+            "under C:\\ProgramData\\PrintTunnel\\servers\\<server_id>\\."
+        )
 
     def setup_tray(self):
         try:
