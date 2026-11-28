@@ -49,13 +49,34 @@ class ClientBridge:
         threading.Thread(target=self.listen, daemon=True).start()
 
     def listen(self):
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", int(self.config["local_port"])))
-        listener.listen(32)
+        """Keep the Windows loopback RAW port alive if bind/listen is interrupted."""
         while True:
-            conn, _ = listener.accept()
-            threading.Thread(target=self.capture, args=(conn,), daemon=True).start()
+            listener = None
+            try:
+                listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(("127.0.0.1", int(self.config["local_port"])))
+                listener.listen(32)
+                listener.settimeout(2.0)
+                print(
+                    f"Print Tunnel bridge listening on 127.0.0.1:{self.config['local_port']} "
+                    f"for {self.config.get('server_id')}:{self.config['remote_port']}"
+                )
+                while True:
+                    try:
+                        conn, _ = listener.accept()
+                    except socket.timeout:
+                        continue
+                    threading.Thread(target=self.capture, args=(conn,), daemon=True).start()
+            except OSError as exc:
+                print(f"Local printer bridge listener restarting: {exc}")
+                time.sleep(3)
+            finally:
+                if listener is not None:
+                    try:
+                        listener.close()
+                    except OSError:
+                        pass
 
     def capture(self, conn):
         job_id = str(uuid.uuid4())
