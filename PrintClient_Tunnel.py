@@ -43,6 +43,8 @@ class PrintClientApp:
         self.stop_event = threading.Event()
         self.auto_install_pending = set()
         self.auto_install_attempted = set()
+        self.auto_install_retry_after = {}
+        self.auto_install_failures = {}
         self.auto_install_lock = threading.Lock()
         self.last_notice = ""
         self.notice_until = 0.0
@@ -209,8 +211,9 @@ class PrintClientApp:
             with self.auto_install_lock:
                 if key in self.auto_install_pending or key in self.auto_install_attempted:
                     continue
+                if time.time() < self.auto_install_retry_after.get(key, 0.0):
+                    continue
                 self.auto_install_pending.add(key)
-                self.auto_install_attempted.add(key)
             threading.Thread(
                 target=self.deploy_printer,
                 args=(snapshot, printer, True, key),
@@ -218,9 +221,11 @@ class PrintClientApp:
             ).start()
 
     def deploy_printer(self, server, printer, automatic=False, key=None):
+        succeeded = False
         try:
             config = build_config(server, printer, STATE_DIR)
             launch_install(config, CONFIG_DIR, os.path.dirname(os.path.abspath(__file__)))
+            succeeded = True
             self.events.put((
                 "notice",
                 f"Windows installation requested: {config['queue_name']}. Approve the administrator prompt if shown."
@@ -231,6 +236,14 @@ class PrintClientApp:
             if key:
                 with self.auto_install_lock:
                     self.auto_install_pending.discard(key)
+                    if succeeded:
+                        self.auto_install_attempted.add(key)
+                        self.auto_install_failures.pop(key, None)
+                        self.auto_install_retry_after.pop(key, None)
+                    else:
+                        failures = self.auto_install_failures.get(key, 0) + 1
+                        self.auto_install_failures[key] = failures
+                        self.auto_install_retry_after[key] = time.time() + min(300, 5 * (2 ** min(failures - 1, 6)))
 
     def install_selected(self):
         selected = self.listbox.curselection()
