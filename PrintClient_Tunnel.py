@@ -14,7 +14,7 @@ import shutil
 import sys
 import uuid
 from tkinter import messagebox
-from print_tunnel_client_deployment import build_config, launch_install
+from print_tunnel_client_deployment import build_config, launch_install, refresh_server_endpoint
 from print_tunnel_health import ServerHealthMonitor
 
 DISCOVERY_PORT = 9102
@@ -168,6 +168,10 @@ class PrintClientApp:
         ):
             return
         for printer in printers:
+            try:
+                refresh_server_endpoint(snapshot, printer, CONFIG_DIR)
+            except Exception as exc:
+                self.events.put(("notice", f"Could not refresh trusted server endpoint: {exc}"))
             key = (server_id, int(printer["port"]))
             with self.auto_install_lock:
                 if key in self.auto_install_pending or key in self.auto_install_attempted:
