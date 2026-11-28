@@ -10,10 +10,11 @@ class ClientDeploymentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             server = {"server_id": "12345678-abcd-1234-abcd-123456789012",
                       "ip": "192.168.1.10", "hostname": "PRINT-SRV-1"}
-            printer = {"name": "Office Printer", "driver": "Vendor Driver", "port": 9201}
+            printer = {"name": "Office Printer", "driver": "Vendor Driver", "port": 9201,
+                       "printer_id": "11111111-2222-4333-8444-555555555555"}
             credential_dir = os.path.join(root, "servers", server["server_id"])
             os.makedirs(credential_dir)
-            for name in ("server.crt", "server.token"):
+            for name in ("server.crt", "server.token", "client.crt", "client.key"):
                 with open(os.path.join(credential_dir, name), "w", encoding="utf-8") as stream:
                     stream.write("test-only")
             config = build_config(server, printer, root)
@@ -45,7 +46,8 @@ class ClientDeploymentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             server = {"server_id": "12345678-abcd-1234-abcd-123456789012",
                       "ip": "192.168.1.10", "hostname": "PRINT-SRV-1"}
-            printer = {"name": "Office Printer", "driver": "Vendor Driver", "port": 9201}
+            printer = {"name": "Office Printer", "driver": "Vendor Driver", "port": 9201,
+                       "printer_id": "11111111-2222-4333-8444-555555555555"}
             with self.assertRaises(FileNotFoundError):
                 build_config(server, printer, root)
 
@@ -59,7 +61,7 @@ class ClientDeploymentTests(unittest.TestCase):
                     stream.write("test-only")
             with self.assertRaises(ValueError):
                 build_config({"server_id": server_id, "ip": "127.0.0.1"},
-                             {"name": "P", "driver": "D", "port": 9100}, root)
+                             {"name": "P", "driver": "D", "port": 9100, "printer_id": "11111111-2222-4333-8444-555555555555"}, root)
 
 
 if __name__ == "__main__":
