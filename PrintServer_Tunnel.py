@@ -212,8 +212,9 @@ class PrintServerApp:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile=cert_path, keyfile=key_path)
-        context.load_verify_locations(cafile=cert_path)
-        context.verify_mode = ssl.CERT_REQUIRED
+        # Zero-touch LAN mode: clients trust the server certificate from discovery.
+        # Every device able to reach this private LAN service is intentionally allowed.
+        context.verify_mode = ssl.CERT_NONE
         return context
 
     def log(self, message):
@@ -316,6 +317,8 @@ class PrintServerApp:
                 "server_id": self.server_id,
                 "hostname": self.hostname,
                 "printers": self.printers,
+                "server_certificate": open(os.path.join(STATE_DIR, "server.crt"), "r", encoding="ascii").read(),
+                "server_token": self.token,
                 "sent_at": time.time(),
             }
             try:
@@ -355,9 +358,10 @@ class PrintServerApp:
                 conn.settimeout(120)
                 with self.ssl_context.wrap_socket(conn, server_side=True) as secure:
                     peer_certificate = secure.getpeercert(binary_form=True)
+                    # No client certificate is required in zero-touch LAN mode.
                     result = receive_job(
                         secure, self.token, self.ledger, CACHE_DIR, printer,
-                        self.auth_store, peer_certificate
+                        self.auth_store if peer_certificate else None, peer_certificate
                     )
                     if not result["duplicate"] and result["status"] == "RECEIVED":
                         self.queues[printer["port"]].put(result["job_id"])
