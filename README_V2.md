@@ -3,7 +3,7 @@
 V2.1 reliability update on a separate development branch. Original V1 files remain unchanged.
 
 ## Improvements
-- A dedicated TCP port (9200-9299) routes each job to its selected physical printer.
+- A deterministic TCP port (9200-9299) is assigned from the printer name, keeping routes stable when Windows changes printer enumeration order.
 - UDP discovery advertises the LAN interface address and printer list.
 - Completed incoming jobs are flushed to disk before being queued to the Windows spooler.
 - Per-printer workers automatically scan the cache after startup and retry failed submissions every 15 seconds.
@@ -17,6 +17,9 @@ V2.1 reliability update on a separate development branch. Original V1 files rema
 - Run with permissions needed to manage printer queues.
 - Allow UDP 9102 and TCP 9200-9299 through the server firewall.
 - Use only on a trusted LAN: this stage does not encrypt traffic or authenticate clients.
+
+## Firewall setup
+Run `Setup-PrintTunnel-Firewall.ps1` as Administrator on the server. It opens UDP 9102 and TCP 9200-9299 only for the Private firewall profile. Run `Remove-PrintTunnel-Firewall.ps1` to remove these rules. Set the LAN network profile to Private before setup.
 
 ## Run
 1. Run PrintServer_V2.py on the server.
