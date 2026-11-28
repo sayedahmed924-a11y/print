@@ -1,26 +1,29 @@
-# Print Tunnel V2
+# Print Tunnel V2.1
 
-V2 is added alongside the original V1 scripts. The original files are not overwritten.
+V2.1 reliability update on a separate development branch. Original V1 files remain unchanged.
 
-## Architecture
-- UDP 9102 advertises a versioned JSON printer list.
-- Every physical server printer receives its own TCP listener (9200 onward). Jobs therefore route to the selected printer, not always the first printer.
-- The client creates a WMI Standard TCP/IP port with the advertised raw TCP port and a local printer queue.
-- The server writes each incoming job to a temporary file, flushes it, then renames it to a complete RAW file before submitting it to the Windows spooler.
-- Failed complete jobs remain in PrintTunnelCache for manual recovery.
+## Improvements
+- A dedicated TCP port (9200-9299) routes each job to its selected physical printer.
+- UDP discovery advertises the LAN interface address and printer list.
+- Completed incoming jobs are flushed to disk before being queued to the Windows spooler.
+- Per-printer workers automatically scan the cache after startup and retry failed submissions every 15 seconds.
+- Explicit ctypes signatures protect Windows spooler handles and pointers on 64-bit systems.
+- Incoming jobs are limited to 512 MB with a 90-second socket inactivity timeout.
+- UI log updates are performed on the Tkinter main thread.
 
 ## Requirements and cautions
-- Windows 7 or later, Python 3.8+, and administrator rights for printer installation.
-- Install the manufacturer's matching printer driver on every client. Do not use Generic/Text Only for normal Word or browser graphics.
-- The server must have the physical printer installed.
-- Allow UDP 9102 and TCP 9200-9299 through Windows Firewall on the server.
-- Test with a non-critical document first. Printer-driver rendering and RAW language compatibility vary.
-- This initial V2 stage does not yet provide encryption, authentication, signed discovery, automatic retry scheduling, or an unattended installer. Use only on a trusted LAN.
+- Windows 7 or later and Python 3.8+.
+- Install the correct manufacturer driver on each client. The client driver must produce data compatible with the physical printer on the server.
+- Run with permissions needed to manage printer queues.
+- Allow UDP 9102 and TCP 9200-9299 through the server firewall.
+- Use only on a trusted LAN: this stage does not encrypt traffic or authenticate clients.
 
 ## Run
-1. Run PrintServer_V2.py on the server as administrator.
-2. Install the matching printer driver on each client, then run PrintClient_V2.py as administrator.
-3. Select the discovered printer and matching driver.
-4. Print from Word or a browser through the normal Windows print dialog (Ctrl+P).
+1. Run PrintServer_V2.py on the server.
+2. Run PrintClient_V2.py on each client and install the matching driver queue.
+3. Print from Word or a browser through the normal Windows print dialog (Ctrl+P).
 
-V1 rollback files remain: PrintServer_Tunnel.py and PrintClient_Tunnel.py.
+## Recovery
+Completed pending jobs are stored in PrintTunnelCache as p<port>_<id>.raw. They are retried automatically while the server runs and after restart. Do not delete these files until resolved.
+
+Windows spooler acceptance does not guarantee physical output. Verify driver and printer-language compatibility on actual devices.
