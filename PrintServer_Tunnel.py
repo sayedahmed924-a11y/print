@@ -411,7 +411,7 @@ class PrintServerApp:
                 elif kind == "printers":
                     self.printer_list.delete(0, tk.END)
                     for p in self.printers:
-                        self.printer_list.insert(tk.END, f"{p['name']}  |  {p['status']}  |  Jobs: {p['jobs']}  |  TCP {p['port']}")
+                        self.printer_list.insert(tk.END, f"{p['name']}  |  Printer ID: {p['printer_id']}  |  {p['status']}  |  Jobs: {p['jobs']}  |  TCP {p['port']}")
                     self.status.configure(text=f"Broadcasting | {len(self.printers)} printer(s)", bg="#198754", fg="white")
                 elif kind == "status":
                     self.status.configure(text=value, bg="#dc3545", fg="white")
