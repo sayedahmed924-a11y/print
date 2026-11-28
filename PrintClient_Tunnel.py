@@ -254,6 +254,11 @@ class PrintClientApp:
 
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = PrintClientApp(root)
-    root.mainloop()
+    # The same EXE also hosts the silent local RAW/TLS bridge process.
+    if "--proxy" in sys.argv[1:]:
+        from print_tunnel_client_proxy import main as proxy_main
+        proxy_main()
+    else:
+        root = tk.Tk()
+        app = PrintClientApp(root)
+        root.mainloop()
