@@ -110,7 +110,7 @@ class ClientAuthStore:
         with self.connect() as db:
             cursor = db.execute(
                 "UPDATE clients SET enabled=0, revoked_at=? WHERE client_id=? AND enabled=1",
-                (time.time(), str(uuid.UUID(str(client_id)))
+                (time.time(), str(uuid.UUID(str(client_id))))
             )
             return cursor.rowcount == 1
 
