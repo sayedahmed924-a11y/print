@@ -9,7 +9,7 @@ import uuid
 from contextlib import contextmanager
 
 
-def ensure_server_id(state_dir):
+def ensure_server_id(state_dir, legacy_id=None):
     os.makedirs(state_dir, exist_ok=True)
     path = os.path.join(state_dir, "server_id")
     if os.path.isfile(path):
@@ -20,7 +20,7 @@ def ensure_server_id(state_dir):
         except (ValueError, TypeError, AttributeError) as exc:
             raise RuntimeError("Print Tunnel server_id file is invalid; preserve it and repair it before starting.") from exc
 
-    value = str(uuid.uuid4())
+    # Preserve the previous deterministic identity on first migration.\n    value = str(uuid.UUID(legacy_id)) if legacy_id else str(uuid.uuid4())
     temporary = path + ".tmp"
     with open(temporary, "x", encoding="ascii") as stream:
         stream.write(value + "\n")
