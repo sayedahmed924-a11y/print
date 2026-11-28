@@ -135,7 +135,7 @@ class PrintClientApp:
         self.listbox.delete(0, tk.END)
         for server in sorted(server_snapshot, key=lambda s: (s["hostname"].casefold(), s["ip"])):
             for printer in server["printers"]:
-                label = f"{server['hostname']} ({server['ip']})  |  ID: {server['server_id']}  |  {printer['name']}  |  {printer.get('status', 'Unknown')}  |  Jobs: {printer.get('jobs', '?')}  |  TCP {printer['port']}"
+                label = f"{server['hostname']} ({server['ip']})  |  ID: {server['server_id']}  |  {printer['name']}  |  Printer ID: {printer.get('printer_id', 'unknown')}  |  {printer.get('status', 'Unknown')}  |  Jobs: {printer.get('jobs', '?')}  |  TCP {printer['port']}"
                 self.rows.append((server, printer))
                 self.listbox.insert(tk.END, label)
         server_count = len(server_snapshot)
