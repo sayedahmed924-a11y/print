@@ -88,7 +88,7 @@ class PrinterIdentityStore:
                     )
                 else:
                     db.execute(
-                        "UPDATE printer_identities SET last_seen=unixepoch() WHERE queue_name=?",
+                        "UPDATE printer_identities SET last_seen=? WHERE queue_name=?",
                         (time.time(), queue_name)
                     )
                 return {"printer_id": row[0], "pnp_instance_id": pnp or row[1], "identity_type": "windows_queue"}
