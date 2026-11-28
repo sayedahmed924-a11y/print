@@ -117,3 +117,28 @@ if ($existing) {
         creationflags=flags, close_fds=True
     )
     return config_path
+
+
+
+def refresh_server_endpoint(server, printer, config_dir):
+    """Atomically refresh a trusted bridge's LAN endpoint after rediscovery."""
+    server_id = _safe_id(server["server_id"])
+    port = int(printer["port"])
+    if not 9200 <= port <= 9299:
+        return False
+    path = os.path.join(config_dir, f"{server_id}_{port}.json")
+    if not os.path.isfile(path):
+        return False
+    with open(path, "r", encoding="utf-8") as stream:
+        config = json.load(stream)
+    if config.get("server_id") != server_id or int(config.get("remote_port", -1)) != port:
+        raise ValueError("Existing bridge configuration identity does not match discovery")
+    config["server_ip"] = str(server["ip"])
+    config["server_hostname"] = str(server.get("hostname") or server["ip"])
+    temp_path = path + ".tmp"
+    with open(temp_path, "w", encoding="utf-8") as stream:
+        json.dump(config, stream, ensure_ascii=False, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp_path, path)
+    return True
