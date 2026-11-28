@@ -16,6 +16,8 @@ import uuid
 from tkinter import messagebox
 from print_tunnel_client_deployment import build_config, launch_install, refresh_server_endpoint
 from print_tunnel_health import ServerHealthMonitor
+from print_tunnel_lan_trust import pin_server_credentials, ServerIdentityChangedError
+from print_tunnel_startup import register_current_user_startup, start_client_proxy
 
 DISCOVERY_PORT = 9102
 SERVER_TIMEOUT = 6.0
@@ -44,6 +46,16 @@ class PrintClientApp:
         self.auto_install_lock = threading.Lock()
         self.last_notice = ""
         self.notice_until = 0.0
+        self.proxy_process = None
+        self.last_proxy_check = 0.0
+        try:
+            register_current_user_startup("client", __file__)
+        except Exception as exc:
+            self.events.put(("notice", f"Automatic startup registration unavailable: {exc}"))
+        try:
+            self.proxy_process = start_client_proxy(os.path.dirname(os.path.abspath(__file__)))
+        except Exception as exc:
+            self.events.put(("notice", f"Local print bridge could not start: {exc}"))
 
         tk.Label(root, text="Print Tunnel Client", font=("Arial", 16, "bold")).pack(pady=8)
         self.status = tk.Label(root, text="Searching for all Print Tunnel servers...", bg="#ffc107", pady=8)
@@ -97,16 +109,14 @@ class PrintClientApp:
                     if isinstance(p, dict) and p.get("name") and isinstance(p.get("port"), int)
                     and 9200 <= p["port"] <= 9299 and p.get("driver")
                 ]
-                credential_dir = os.path.join(STATE_DIR, "servers", server_id)
-                os.makedirs(credential_dir, exist_ok=True)
-                for filename, value in (("server.crt", certificate), ("server.token", server_token)):
-                    destination = os.path.join(credential_dir, filename)
-                    temporary = destination + ".tmp"
-                    with open(temporary, "w", encoding="ascii") as stream:
-                        stream.write(value.strip() + chr(10))
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.replace(temporary, destination)
+                try:
+                    pin_server_credentials(STATE_DIR, server_id, certificate, server_token)
+                except ServerIdentityChangedError as exc:
+                    self.events.put(("notice", f"Server identity conflict for {server_id}: {exc}"))
+                    continue
+                except (ValueError, OSError) as exc:
+                    self.events.put(("notice", f"Invalid server credentials from {address[0]}: {exc}"))
+                    continue
                 seen_at = time.time()
                 presence = self.health.seen(server_id, seen_at)
                 with self.servers_lock:
@@ -129,6 +139,13 @@ class PrintClientApp:
 
     def refresh_ui(self):
         now = time.time()
+        if now - self.last_proxy_check >= 10.0:
+            self.last_proxy_check = now
+            if self.proxy_process is None or self.proxy_process.poll() is not None:
+                try:
+                    self.proxy_process = start_client_proxy(os.path.dirname(os.path.abspath(__file__)))
+                except Exception as exc:
+                    self.events.put(("notice", f"Local print bridge restart failed: {exc}"))
         expired = self.health.expire(now)
         with self.servers_lock:
             for key in expired:
