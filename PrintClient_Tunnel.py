@@ -305,4 +305,6 @@ if __name__ == "__main__":
     else:
         root = tk.Tk()
         app = PrintClientApp(root)
+        if "--background" in sys.argv[1:]:
+            root.withdraw()
         root.mainloop()
