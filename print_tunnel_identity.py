@@ -21,7 +21,8 @@ def ensure_server_id(state_dir, legacy_id=None):
         except (ValueError, TypeError, AttributeError) as exc:
             raise RuntimeError("Print Tunnel server_id file is invalid; preserve it and repair it before starting.") from exc
 
-    # Preserve the previous deterministic identity on first migration.\n    value = str(uuid.UUID(legacy_id)) if legacy_id else str(uuid.uuid4())
+    # Preserve the previous deterministic identity on first migration.
+    value = str(uuid.UUID(legacy_id)) if legacy_id else str(uuid.uuid4())
     temporary = path + ".tmp"
     with open(temporary, "x", encoding="ascii") as stream:
         stream.write(value + "\n")
