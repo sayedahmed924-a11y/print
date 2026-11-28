@@ -80,6 +80,12 @@ class PrintClientApp:
                     continue
                 server_id = payload.get("server_id")
                 printers = payload.get("printers", [])
+                certificate = payload.get("server_certificate")
+                server_token = payload.get("server_token")
+                if not isinstance(certificate, str) or "BEGIN CERTIFICATE" not in certificate:
+                    continue
+                if not isinstance(server_token, str) or len(server_token) < 32:
+                    continue
                 try:
                     server_id = str(uuid.UUID(str(server_id)))
                 except (ValueError, TypeError, AttributeError):
@@ -91,6 +97,16 @@ class PrintClientApp:
                     if isinstance(p, dict) and p.get("name") and isinstance(p.get("port"), int)
                     and 9200 <= p["port"] <= 9299 and p.get("driver")
                 ]
+                credential_dir = os.path.join(STATE_DIR, "servers", server_id)
+                os.makedirs(credential_dir, exist_ok=True)
+                for filename, value in (("server.crt", certificate), ("server.token", server_token)):
+                    destination = os.path.join(credential_dir, filename)
+                    temporary = destination + ".tmp"
+                    with open(temporary, "w", encoding="ascii") as stream:
+                        stream.write(value.strip() + chr(10))
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.replace(temporary, destination)
                 seen_at = time.time()
                 presence = self.health.seen(server_id, seen_at)
                 with self.servers_lock:
@@ -165,8 +181,6 @@ class PrintClientApp:
         if not (
             os.path.isfile(os.path.join(credential_dir, "server.crt"))
             and os.path.isfile(os.path.join(credential_dir, "server.token"))
-            and os.path.isfile(os.path.join(credential_dir, "client.crt"))
-            and os.path.isfile(os.path.join(credential_dir, "client.key"))
         ):
             return
         for printer in printers:
