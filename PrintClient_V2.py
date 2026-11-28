@@ -2,6 +2,7 @@
 """Print Tunnel V3 client: automatic discovery, heartbeat and reconnect."""
 import json, socket, subprocess, threading, time, tkinter as tk
 from PrintTunnel_Tray import TrayController
+from PrintTunnel_Discovery import AdaptiveDiscovery
 from tkinter import messagebox
 
 UDP_PORT, HEALTH_PORT = 9102, 9199
@@ -44,8 +45,17 @@ class App:
             self.root.after(0,lambda:self.set_offline("Cannot open discovery port: %s"%msg))
             sock.close(); return
         last_hello=0
+        discovery=AdaptiveDiscovery(base_interval=1.0,max_interval=12.0,jitter=0.20)
         while not self.stop.is_set():
             now=time.time()
+            mono_now=time.monotonic()
+            if discovery.due(mono_now):
+                try:
+                    probe={"type":"HELLO","protocol":3,"device":self.device,"discovery":"broadcast"}
+                    sock.sendto(json.dumps(probe).encode("utf-8"),("255.255.255.255",UDP_PORT))
+                except Exception:
+                    pass
+                discovery.mark_probe(mono_now)
             with self.lock:
                 server=self.server
                 ack_age=now-self.last_ack
@@ -63,6 +73,7 @@ class App:
                     continue
                 kind=info.get("type")
                 if kind=="BEACON":
+                    discovery.mark_success(mono_now)
                     host=info.get("server") or addr[0]
                     with self.lock:
                         changed=host!=self.server
@@ -75,6 +86,7 @@ class App:
                         sock.sendto(json.dumps(hello).encode("utf-8"),(host,UDP_PORT))
                         last_hello=now
                 elif kind=="ACK":
+                    discovery.mark_success(mono_now)
                     with self.lock:
                         self.server=info.get("server") or addr[0]
                         self.printers=self.valid_printers(info.get("printers",[]))
