@@ -184,6 +184,11 @@ class PrintServerApp:
                 current.append(entry)
                 if port not in self.queues:
                     self.queues[port] = queue.Queue()
+                    # Recover complete jobs left on disk after an unexpected shutdown.
+                    prefix = f"{port}_"
+                    for cached_name in sorted(os.listdir(CACHE_DIR)):
+                        if cached_name.startswith(prefix) and cached_name.endswith(".raw"):
+                            self.queues[port].put(os.path.join(CACHE_DIR, cached_name))
                     threading.Thread(target=self.print_worker, args=(entry,), daemon=True).start()
                     threading.Thread(target=self.tcp_listener, args=(entry,), daemon=True).start()
             self.printers = current
