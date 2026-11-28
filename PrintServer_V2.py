@@ -10,8 +10,12 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(APP_DIR, "PrintTunnelQueue")
 DISCOVERY_PORT, FIRST_PRINTER_PORT, MAX_PRINTERS = 9102, 9200, 40
 MAX_JOB_BYTES = 512 * 1024 * 1024
+MAX_SIMULTANEOUS_CLIENTS = 64
 STOP = threading.Event()
 JOBS = queue.Queue()
+CLIENT_SLOTS = threading.BoundedSemaphore(MAX_SIMULTANEOUS_CLIENTS)
+ACTIVE_CLIENTS = set()
+ACTIVE_LOCK = threading.Lock()
 
 def log(message):
     line = "[%s] %s" % (time.strftime("%H:%M:%S"), message)
@@ -57,13 +61,21 @@ def submit_raw(printer_name, path):
 
 class RawJobHandler(socketserver.BaseRequestHandler):
     def handle(self):
+        remote_ip = self.client_address[0]
+        if not CLIENT_SLOTS.acquire(False):
+            log("Rejected connection from %s: server reached its %d simultaneous-connection limit" %
+                (remote_ip, MAX_SIMULTANEOUS_CLIENTS))
+            return
+        with ACTIVE_LOCK:
+            ACTIVE_CLIENTS.add(remote_ip)
+            active_count = len(ACTIVE_CLIENTS)
         printer = self.server.printer_name
         job_id = uuid.uuid4().hex
         partial = os.path.join(CACHE_DIR, job_id + ".part")
         ready = os.path.join(CACHE_DIR, job_id + ".job")
         total = 0
         try:
-            self.request.settimeout(30)
+            self.request.settimeout(120)
             with open(partial, "wb") as target:
                 while not STOP.is_set():
                     data = self.request.recv(262144)
@@ -74,19 +86,26 @@ class RawJobHandler(socketserver.BaseRequestHandler):
                 target.flush()
                 os.fsync(target.fileno())
             if total == 0:
-                os.remove(partial)
+                try: os.remove(partial)
+                except OSError: pass
                 return
-            meta = {"printer": printer, "file": ready, "bytes": total, "created": time.time()}
+            meta = {"printer": printer, "file": ready, "bytes": total,
+                    "created": time.time(), "client_ip": remote_ip}
             tmp = ready + ".json.tmp"
             with open(tmp, "w", encoding="utf-8") as f: json.dump(meta, f)
             os.replace(partial, ready)
             os.replace(tmp, ready + ".json")
             JOBS.put(meta)
-            log("Queued %d bytes for [%s], job %s" % (total, printer, job_id))
+            log("Accepted job from %s for [%s], %d bytes; active client IPs=%d; job=%s" %
+                (remote_ip, printer, total, active_count, job_id))
         except Exception as exc:
-            log("Receive failed [%s]: %s" % (printer, exc))
+            log("Receive failed from %s for [%s]: %s" % (remote_ip, printer, exc))
             try: os.remove(partial)
             except OSError: pass
+        finally:
+            with ACTIVE_LOCK:
+                ACTIVE_CLIENTS.discard(remote_ip)
+            CLIENT_SLOTS.release()
 
 class ThreadedRawServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
@@ -122,7 +141,7 @@ def discovery_loop(printer_map):
     while not STOP.is_set():
         try:
             payload = {"service": "PRINT_TUNNEL_V2", "host": socket.gethostname(),
-                       "printers": printer_map, "time": int(time.time())}
+                       "printers": printer_map, "active_clients": len(ACTIVE_CLIENTS), "max_simultaneous_jobs": MAX_SIMULTANEOUS_CLIENTS, "time": int(time.time())}
             sock.sendto(json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                         ("255.255.255.255", DISCOVERY_PORT))
         except Exception as exc: log("Discovery error: %s" % exc)
@@ -163,7 +182,7 @@ def main():
     recover_jobs()
     threading.Thread(target=job_worker, daemon=True).start()
     threading.Thread(target=discovery_loop, args=(mapping,), daemon=True).start()
-    log("V2 server running; automatic LAN discovery enabled.")
+    log("V2 server running; multi-client mode enabled (up to %d simultaneous incoming print connections)." % MAX_SIMULTANEOUS_CLIENTS)
     try: run_tray()
     finally:
         STOP.set()
