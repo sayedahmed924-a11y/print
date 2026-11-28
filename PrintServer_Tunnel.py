@@ -356,22 +356,6 @@ class PrintServerApp:
             finally:
                 work_queue.task_done()
 
-    def print_worker(self, printer):
-        work_queue = self.queues[printer["port"]]
-        while not self.stop_event.is_set():
-            try:
-                path = work_queue.get(timeout=1)
-            except queue.Empty:
-                continue
-            try:
-                self.spooler.print_raw_file(printer["name"], path)
-                self.log(f"Submitted job to Windows spooler: [{printer['name']}].")
-                os.remove(path)
-            except Exception as exc:
-                self.log(f"Print failed for [{printer['name']}]: {exc}. Job retained in cache.")
-            finally:
-                work_queue.task_done()
-
     def ui_event_loop(self):
         while not self.stop_event.is_set():
             self.stop_event.wait(0.25)
