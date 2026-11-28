@@ -1,0 +1,143 @@
+"""Local RAW-port bridge: Windows spooler -> durable TLS job transport."""
+import hashlib
+import json
+import os
+import queue
+import socket
+import ssl
+import threading
+import time
+import uuid
+
+from print_tunnel_protocol import calculate_hmac, receive_ack, send_frame
+
+ROOT = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "PrintTunnel")
+CONFIG_DIR = os.path.join(ROOT, "client_configs")
+SPOOL_DIR = os.path.join(ROOT, "client_jobs")
+TOKEN_PATH = os.path.join(ROOT, "client.token")
+MAX_JOB_BYTES = 1024 * 1024 * 1024
+
+
+def load_token():
+    with open(TOKEN_PATH, "r", encoding="utf-8") as stream:
+        token = stream.read().strip()
+    if len(token) < 32:
+        raise RuntimeError("Copy the server.token from the print server to client.token first.")
+    return token
+
+
+class ClientBridge:
+    def __init__(self, config):
+        self.config = config
+        self.jobs = queue.Queue()
+        os.makedirs(SPOOL_DIR, exist_ok=True)
+        self.token = load_token()
+        self.context = ssl.create_default_context(cafile=config["ca_file"])
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.check_hostname = False
+        self.worker = threading.Thread(target=self.send_worker, daemon=True)
+        self.worker.start()
+        for name in os.listdir(SPOOL_DIR):
+            if name.endswith(".job"):
+                self.jobs.put(os.path.join(SPOOL_DIR, name))
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def listen(self):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", int(self.config["local_port"])))
+        listener.listen(32)
+        while True:
+            conn, _ = listener.accept()
+            threading.Thread(target=self.capture, args=(conn,), daemon=True).start()
+
+    def capture(self, conn):
+        job_id = str(uuid.uuid4())
+        path = os.path.join(SPOOL_DIR, job_id + ".job")
+        total = 0
+        digest = hashlib.sha256()
+        try:
+            with conn, open(path, "wb") as stream:
+                conn.settimeout(120)
+                while True:
+                    data = conn.recv(65536)
+                    if not data:
+                        break
+                    total += len(data)
+                    if total > MAX_JOB_BYTES:
+                        raise ValueError("Job exceeds 1 GB")
+                    stream.write(data)
+                    digest.update(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if total:
+                meta_path = path + ".json"
+                with open(meta_path, "w", encoding="utf-8") as stream:
+                    json.dump({
+                        "job_id": job_id, "length": total, "sha256": digest.hexdigest(),
+                        "printer_port": int(self.config["remote_port"])
+                    }, stream)
+                self.jobs.put(path)
+            else:
+                os.remove(path)
+        except Exception:
+            for candidate in (path, path + ".json"):
+                try:
+                    os.remove(candidate)
+                except OSError:
+                    pass
+
+    def send_worker(self):
+        while True:
+            path = self.jobs.get()
+            try:
+                self.send_one(path)
+            except Exception:
+                # Preserve the job for retry; do not silently discard user data.
+                time.sleep(5)
+                self.jobs.put(path)
+            finally:
+                self.jobs.task_done()
+
+    def send_one(self, path):
+        meta_path = path + ".json"
+        with open(meta_path, "r", encoding="utf-8") as stream:
+            meta = json.load(stream)
+        job_id = meta["job_id"]
+        signature = calculate_hmac(
+            self.token, job_id, meta["printer_port"], meta["length"], meta["sha256"]
+        )
+        header = dict(meta, hmac=signature)
+        raw = socket.create_connection(
+            (self.config["server_ip"], int(self.config["remote_port"])), timeout=30
+        )
+        with raw:
+            raw.settimeout(120)
+            with self.context.wrap_socket(raw, server_hostname=self.config["server_ip"]) as secure:
+                with open(path, "rb") as stream:
+                    send_frame(secure, header, stream, meta["length"])
+                ack = receive_ack(secure)
+                if ack.get("job_id") != job_id or ack.get("status") not in (
+                    "RECEIVED", "PRINTING", "SUBMITTED_TO_WINDOWS", "NEEDS_REVIEW"
+                ):
+                    raise RuntimeError("Server returned an invalid job acknowledgement")
+        # RECEIVED is a durable server-side acceptance, not a claim of physical printing.
+        os.remove(path)
+        os.remove(meta_path)
+
+
+def main():
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    bridges = []
+    for name in os.listdir(CONFIG_DIR):
+        if name.endswith(".json"):
+            with open(os.path.join(CONFIG_DIR, name), "r", encoding="utf-8") as stream:
+                config = json.load(stream)
+            bridges.append(ClientBridge(config))
+    if not bridges:
+        raise SystemExit("No configured printers. Install a printer from Print Tunnel Client first.")
+    threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()
