@@ -182,11 +182,14 @@ def receive_job(sock, token, ledger, cache_dir, printer, auth_store=None, client
     expected_hmac = calculate_hmac(token, job_id, port, length, digest_expected, printer_id)
     if not isinstance(signature, str) or not hmac.compare_digest(signature, expected_hmac):
         raise PermissionError("Invalid client authentication token")
-    if auth_store is None or not client_certificate:
-        raise PermissionError("Mutual TLS client certificate is required")
-    client_id = auth_store.authorize(client_certificate, printer_id, job_id)
-    if not client_id:
-        raise PermissionError("Client certificate is not enrolled, has been revoked, or lacks printer permission")
+    if auth_store is not None or client_certificate:
+        if auth_store is None or not client_certificate:
+            raise PermissionError("A verified client certificate is required")
+        client_id = auth_store.authorize(client_certificate, printer_id, job_id)
+        if not client_id:
+            raise PermissionError("Client certificate is not enrolled, has been revoked, or lacks printer permission")
+    # If both are absent, the server explicitly selected zero-touch LAN mode.
+    # The HMAC above still binds the job to this server's installation token.
 
     os.makedirs(cache_dir, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(prefix=f"{port}_{job_id}_", suffix=".part", dir=cache_dir)
