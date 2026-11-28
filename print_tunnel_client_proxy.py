@@ -39,8 +39,11 @@ class ClientBridge:
         self.worker = threading.Thread(target=self.send_worker, daemon=True)
         self.worker.start()
         for name in os.listdir(SPOOL_DIR):
-            if name.endswith(".job"):
+            if name.endswith(".job") and os.path.isfile(os.path.join(SPOOL_DIR, name + ".json")):
                 self.jobs.put(os.path.join(SPOOL_DIR, name))
+            elif name.endswith(".job"):
+                # An interrupted capture has no complete metadata and is not safe to send.
+                print(f"Skipped incomplete local spool file: {name}")
         threading.Thread(target=self.listen, daemon=True).start()
 
     def listen(self):
