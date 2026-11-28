@@ -13,7 +13,7 @@ class ServerHealthTests(unittest.TestCase):
 
     def test_server_reconnection_is_reported(self):
         monitor = ServerHealthMonitor(timeout_seconds=5)
-        self.assertEqual(monitor.seen("server-a", 10), "reconnected")
+        self.assertEqual(monitor.seen("server-a", 10), "discovered")
         self.assertEqual(monitor.seen("server-a", 12), "online")
         self.assertEqual(monitor.expire(18), ["server-a"])
         self.assertEqual(monitor.seen("server-a", 19), "reconnected")
