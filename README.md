@@ -97,11 +97,11 @@ On first server startup, Print Tunnel generates a self-signed TLS certificate an
 
 **Provision each client securely before installing a shared printer:**
 
-1. Transfer `server.crt` and `server.token` to the client using a trusted offline method or an authenticated administrative file share. Do not send the token over an untrusted channel.
-2. On the client, create `C:\ProgramData\PrintTunnel\`.
-3. Save the certificate as `server.crt` and the token as `client.token` in that folder. Do not rename the token to `server.token` on the client.
-4. Run the client app, select the discovered printer and install it. The Windows printer queue points to a local loopback port; the local bridge encrypts and authenticates the outgoing job.
-5. Repeat the certificate/token provisioning for each independent server. Each server has its own token and certificate.
+1. Transfer each server's `server.crt` and `server.token` to the client through a trusted offline method or authenticated administrative file share. Never send the token over an untrusted channel.
+2. On the client, create `C:\ProgramData\PrintTunnel\servers\<server_id>\` using the exact server ID shown by discovery.
+3. Save that server's certificate as `server.crt` and its token as `server.token` in that server-specific folder. Never reuse credentials between servers.
+4. Start the client. It automatically installs discovered printers only when credentials for that exact server are provisioned. Windows may request administrator approval.
+5. The bridge uses the matching server-specific certificate and token. Repeat independently for every server.
 
 The client trusts the exact copied self-signed certificate as its TLS trust anchor. Protect the server private key and token with Windows ACLs and administrator-only access. Rotate the token/certificate by provisioning the replacement securely to all clients and restarting the server and bridges.
 
@@ -119,11 +119,11 @@ The client trusts the exact copied self-signed certificate as its TLS trust anch
 
 ## Automatic printer deployment (client update)
 
-- Automatic deployment is enabled by default. Each discovered printer is considered independently; installation proceeds only if that server's certificate and token exist under `C:\\ProgramData\\PrintTunnel\\servers\\<server_id>\\`.
+- Automatic deployment is enabled by default. Each discovered printer is considered independently; installation proceeds only if that server's certificate and token exist under `C:\ProgramData\PrintTunnel\servers\<server_id>\`.
 - A UDP discovery beacon is only a locator, never proof of identity. The bridge validates the TLS certificate against that server's copied certificate and validates the certificate hostname against the discovered server hostname. Job HMAC uses that server's own token.
 - Each server/printer pair gets a distinct Windows queue, loopback port and local durable spool folder. Credentials and spool data are isolated per server.
 - The required Windows printer driver must already be installed. The client does not download or silently install drivers.
 - Windows may display an administrator approval prompt when a printer queue is created; the user/admin must approve it.
-- To disable automatic installation, create an empty `auto_install.disabled` file inside `C:\\ProgramData\\PrintTunnel\\`. Remove it to re-enable deployment.
+- To disable automatic installation, create an empty `auto_install.disabled` file inside `C:\ProgramData\PrintTunnel\`. Remove it to re-enable deployment.
 - Legacy setups using one shared `client.token` are not automatically migrated. Provision each server into its own folder before using automatic installation.
 - Deployment is attempted once per server/printer during a client process lifetime. After fixing missing credentials, driver or permissions, restart the client to retry.
