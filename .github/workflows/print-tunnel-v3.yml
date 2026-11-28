@@ -1,0 +1,20 @@
+name: Print Tunnel V3 checks
+
+on:
+  push:
+    branches: [main, upgrade/reliable-lan-printing]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+      - name: Compile server, client and diagnostic
+        run: python -m py_compile PrintServer_V2.py PrintClient_V2.py PrintTunnel_LAN_Diagnostic.py
+      - name: Run protocol self-test
+        run: python PrintTunnel_LAN_Diagnostic.py --self-test
