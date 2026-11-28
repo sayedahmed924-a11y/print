@@ -236,8 +236,15 @@ class PrintServerApp:
                     self.printer_ports[name] = port
                 status_code = item.get("PrinterStatus")
                 status_map = {
-                    1: "Other", 2: "Unknown", 3: "Idle", 4: "Printing",
-                    5: "Warmup", 6: "Stopped", 7: "Offline"
+                    0: "Normal", 1: "Paused", 2: "Error", 3: "Pending deletion",
+                    4: "Paper jam", 5: "Paper out", 6: "Manual feed",
+                    7: "Paper problem", 8: "Offline", 9: "I/O active",
+                    10: "Busy", 11: "Printing", 12: "Output bin full",
+                    13: "Not available", 14: "Waiting", 15: "Processing",
+                    16: "Initializing", 17: "Warming up", 18: "Toner low",
+                    19: "No toner", 20: "Page punt", 21: "User intervention",
+                    22: "Out of memory", 23: "Door open", 24: "Server unknown",
+                    25: "Power save"
                 }
                 status = "Offline" if item.get("WorkOffline") else status_map.get(
                     status_code, str(status_code or "Unknown")
