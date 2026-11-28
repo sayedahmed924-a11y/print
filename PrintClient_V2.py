@@ -16,6 +16,8 @@ class PrintTunnelClient:
         self.root.minsize(500, 360)
         self.server_ip = self.server_name = None
         self.printers, self.last_seen = [], 0
+        self.active_clients = 0
+        self.server_host = None
         self.closing = False
         tk.Label(root, text="Print Tunnel V2", font=("Arial", 16, "bold")).pack(pady=10)
         self.status = tk.Label(root, text="Searching for server on the LAN...", bg="#f0ad4e", pady=9)
@@ -49,6 +51,8 @@ class PrintTunnelClient:
                             items.append({"name": str(p["name"]), "driver": str(p.get("driver", "")), "port": port})
                     except (TypeError, ValueError): pass
                 self.server_ip, self.server_name = address[0], msg.get("host", address[0])
+                self.server_host = self.server_name
+                self.active_clients = int(msg.get("active_clients", 0) or 0)
                 self.printers, self.last_seen = items, time.time()
                 self.root.after(0, self.update_printers)
             except socket.timeout: pass
@@ -64,7 +68,7 @@ class PrintTunnelClient:
     def refresh_status(self):
         online = self.last_seen and time.time() - self.last_seen < DISCOVERY_TIMEOUT
         if online:
-            self.status.config(text="CONNECTED | %s | %d printer(s)" % (self.server_name, len(self.printers)),
+            self.status.config(text="CONNECTED | %s | %d printer(s) | %d active client(s)" % (self.server_name, len(self.printers), self.active_clients),
                                bg="#198754", fg="white")
             self.install_button.config(state="normal" if self.printers else "disabled")
         else:
@@ -77,10 +81,10 @@ class PrintTunnelClient:
         selected = self.listbox.curselection()
         if not selected or not self.server_ip: return
         p = self.printers[selected[0]]
-        queue_name, port_name = "Tunnel - " + p["name"], "PrintTunnel_%d" % p["port"]
+        queue_name, port_name = "Tunnel - " + p["name"], "PrintTunnel_%s_%d" % ((self.server_host or "Server").replace(" ", "_"), p["port"])
         script = [
             "$ErrorActionPreference='Stop'",
-            "$ip=%s" % ps_quote(self.server_ip),
+            "$ip=%s" % ps_quote(self.server_host or self.server_ip),
             "$portName=%s" % ps_quote(port_name),
             "$queueName=%s" % ps_quote(queue_name),
             "$driver=%s" % ps_quote(p["driver"]),
