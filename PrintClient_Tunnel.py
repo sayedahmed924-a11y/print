@@ -12,6 +12,7 @@ import os
 import hashlib
 import shutil
 import sys
+import uuid
 from tkinter import messagebox
 from print_tunnel_client_deployment import build_config, launch_install
 
@@ -37,7 +38,6 @@ class PrintClientApp:
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.auto_install_pending = set()
-        self.auto_install_done = set()
         self.auto_install_attempted = set()
         self.auto_install_lock = threading.Lock()
 
@@ -76,7 +76,11 @@ class PrintClientApp:
                     continue
                 server_id = payload.get("server_id")
                 printers = payload.get("printers", [])
-                if not server_id or not isinstance(printers, list):
+                try:
+                    server_id = str(uuid.UUID(str(server_id)))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if not isinstance(printers, list):
                     continue
                 clean_printers = [
                     p for p in printers
@@ -166,9 +170,6 @@ class PrintClientApp:
         try:
             config = build_config(server, printer, STATE_DIR)
             launch_install(config, CONFIG_DIR, os.path.dirname(os.path.abspath(__file__)))
-            with self.auto_install_lock:
-                if key:
-                    self.auto_install_done.add(key)
             self.events.put((
                 "notice",
                 f"Windows installation requested: {config['queue_name']}. Approve the administrator prompt if shown."
