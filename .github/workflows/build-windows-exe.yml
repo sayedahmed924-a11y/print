@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - feature/windows-exe-packaging
   pull_request:
     branches:
-      - feature/reliable-secure-print-protocol
       - main
+      - feature/reliable-secure-print-protocol
 
 permissions:
   contents: read
@@ -74,6 +75,27 @@ jobs:
             Write-Host "$($item.Name): $($item.Length) bytes"
           }
 
+      - name: Create distributable package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item dist/PrintTunnel_Server.exe package/
+          Copy-Item dist/PrintTunnel_Client.exe package/
+          @'
+          Print Tunnel - Windows executables
+
+          1. Run PrintTunnel_Server.exe on the Windows computer connected to the USB printer.
+          2. Run PrintTunnel_Client.exe on each Windows computer that needs the printer.
+          3. Keep both computers on the same private LAN.
+          4. The server and client discover each other using UDP 9102.
+          5. The server uses TCP ports 9200-9299 for printer traffic.
+          6. Allow the applications through Windows Firewall on Private networks.
+
+          The EXEs are built with Python 3.8.10 and PyInstaller 5.13.2
+          for the project's Windows 7 compatibility target.
+          '@ | Set-Content package/INSTALL.txt -Encoding UTF8
+          Compress-Archive -Path package/* -DestinationPath PrintTunnel-Windows.zip -Force
+
       - name: Upload EXE artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -81,5 +103,6 @@ jobs:
           path: |
             dist/PrintTunnel_Server.exe
             dist/PrintTunnel_Client.exe
+            PrintTunnel-Windows.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
