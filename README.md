@@ -144,7 +144,7 @@ The client trusts the exact copied self-signed certificate as its TLS trust anch
 - Each Windows printer queue receives its own persistent `printer_id`, stored in `identities.sqlite3`. Two queues using the same manufacturer/model remain distinct.
 - The current identity type is `windows_queue`: it identifies the configured Windows queue, not cryptographic proof of a physical USB device. USB serial/PnP instance identifiers are not guaranteed to be exposed for every printer and require device-specific Windows mapping before they can be treated as hardware identity.
 - Do not delete `server_id` or `identities.sqlite3` during upgrades or backups. Restoring these files preserves server and queue identity.
-- Mutual TLS client certificates, per-client enrollment/revocation and per-printer authorization are not enabled by this identity layer. The current transport still uses the existing per-server token and server-authenticated TLS; deploy only on a trusted private LAN with securely provisioned credentials.
+- The identity-only phase initially lacked client mutual TLS; the later section below documents the implemented per-client mTLS enrollment and printer ACL workflow.
 
 
 ## Per-client mutual TLS authentication and printer permissions
