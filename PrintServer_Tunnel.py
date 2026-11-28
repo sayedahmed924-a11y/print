@@ -320,13 +320,13 @@ class PrintServerApp:
                 conn.settimeout(120)
                 with self.ssl_context.wrap_socket(conn, server_side=True) as secure:
                     result = receive_job(secure, self.token, self.ledger, CACHE_DIR, printer)
+                    if not result["duplicate"] and result["status"] == "RECEIVED":
+                        self.queues[printer["port"]].put(result["job_id"])
                     send_ack(secure, result)
                     self.log(
                         f"Authenticated job {result['job_id']} from {address[0]}: "
                         f"{result['status']} for [{printer['name']}]."
                     )
-                    if not result["duplicate"] and result["status"] == "RECEIVED":
-                        self.queues[printer["port"]].put(result["job_id"])
         except Exception as exc:
             self.log(f"Secure receive failed for [{printer['name']}] from {address[0]}: {exc}")
 
