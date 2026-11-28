@@ -136,3 +136,12 @@ The client trusts the exact copied self-signed certificate as its TLS trust anch
 - The local TCP listener automatically retries binding/listening after an interruption. Durable jobs remain on disk and the sender retries network failures without creating a new job ID.
 - The server refreshes Windows printer status and queue counts every ten seconds, publishes its current printer list every 1.5 seconds, and logs status transitions. A disappeared printer is removed from discovery; an offline Windows queue remains visible with its reported status.
 - This monitoring is best-effort and LAN broadcast discovery is limited to networks that pass UDP broadcast traffic. Firewalls, VLAN boundaries, sleep settings, Windows spooler state and printer drivers can still affect reachability.
+
+
+## Persistent server and printer identities
+
+- The server stores its stable UUID in `C:\ProgramData\PrintTunnel\server_id`. On first upgrade, the previous deterministic server UUID is migrated into this file so existing per-server credential folders and enrolled clients are not invalidated.
+- Each Windows printer queue receives its own persistent `printer_id`, stored in `identities.sqlite3`. Two queues using the same manufacturer/model remain distinct.
+- The current identity type is `windows_queue`: it identifies the configured Windows queue, not cryptographic proof of a physical USB device. USB serial/PnP instance identifiers are not guaranteed to be exposed for every printer and require device-specific Windows mapping before they can be treated as hardware identity.
+- Do not delete `server_id` or `identities.sqlite3` during upgrades or backups. Restoring these files preserves server and queue identity.
+- Mutual TLS client certificates, per-client enrollment/revocation and per-printer authorization are not enabled by this identity layer. The current transport still uses the existing per-server token and server-authenticated TLS; deploy only on a trusted private LAN with securely provisioned credentials.
