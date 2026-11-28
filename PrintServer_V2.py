@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
 from ctypes import wintypes
 
-UDP_PORT, TCP_BASE, MAX_PRINTERS = 9102, 9200, 100
+UDP_PORT, HEALTH_PORT, TCP_BASE, MAX_PRINTERS = 9102, 9199, 9200, 100
 CHUNK, MAX_JOB = 65536, 512 * 1024 * 1024
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(ROOT_DIR, "PrintTunnelCache")
@@ -130,7 +130,7 @@ class JobStore:
 class App:
     def __init__(self,root):
         self.root,self.stop=root,threading.Event()
-        self.logs=queue.Queue(); os.makedirs(CACHE,exist_ok=True)
+        self.logs=queue.Queue(); self.clients={}; os.makedirs(CACHE,exist_ok=True)
         self.store=JobStore()
         root.title("Print Tunnel V2.2 - Server Dashboard"); root.geometry("1120x680")
         root.protocol("WM_DELETE_WINDOW",self.close)
@@ -147,6 +147,11 @@ class App:
         for col in columns:
             self.table.heading(col,text=headings[col]); self.table.column(col,width=widths[col],anchor="w")
         self.table.pack(fill="both",expand=True,padx=10,pady=8)
+        ttk.Label(root,text="Connected clients (live heartbeat):",font=("Arial",10,"bold")).pack(anchor="w",padx=12)
+        self.client_table=ttk.Treeview(root,columns=("ip","device","seen"),show="headings",height=4)
+        for col,title,width in (("ip","Client IP",140),("device","Device name",260),("seen","Last heartbeat",190)):
+            self.client_table.heading(col,text=title); self.client_table.column(col,width=width,anchor="w")
+        self.client_table.pack(fill="x",padx=10,pady=(2,6))
         ttk.Label(root,text="Selected job details / last error:").pack(anchor="w",padx=12)
         self.details=tk.Text(root,height=4,wrap="word"); self.details.pack(fill="x",padx=10,pady=(2,8))
         self.table.bind("<<TreeviewSelect>>",self.show_details)
@@ -162,6 +167,7 @@ class App:
             self.log("Route %s -> TCP %d"%(name,port))
         if not self.printers: self.log("No installed printers detected.")
         threading.Thread(target=self.beacon,daemon=True).start()
+        threading.Thread(target=self.health_listener,daemon=True).start()
         root.after(150,self.flush_logs); self.refresh()
         self.log("V2.2 dashboard started. V1 files remain unchanged.")
 
@@ -170,7 +176,7 @@ class App:
     def flush_logs(self):
         while not self.logs.empty():
             line=self.logs.get_nowait()
-            if line == "__REFRESH__":
+            if line in ("__REFRESH__","__CLIENTS__"):
                 self.refresh()
                 continue
             self.details.insert("end",line+"\n")
@@ -187,7 +193,15 @@ class App:
             jid,received,ip,device,printer,size,status,attempts,error,path=row
             counts[status]=counts.get(status,0)+1
             self.table.insert("","end",iid=jid,values=(received,ip,device,printer,size,status,attempts))
-        self.summary.configure(text="Total: %d | "%len(rows)+" | ".join("%s: %d"%(k,v) for k,v in sorted(counts.items())))
+        self.summary.configure(text="Jobs: %d | Connected clients: %d | "%(len(rows),len(self.clients))+" | ".join("%s: %d"%(k,v) for k,v in sorted(counts.items())))
+        for item in self.client_table.get_children(): self.client_table.delete(item)
+        now=time.time()
+        for ip,info in list(self.clients.items()):
+            age=now-info["last_seen"]
+            if age>6:
+                del self.clients[ip]
+                continue
+            self.client_table.insert("","end",values=(ip,info["device"],time.strftime("%H:%M:%S",time.localtime(info["last_seen"]))))
 
     def show_details(self,event=None):
         sel=self.table.selection()
@@ -233,14 +247,63 @@ class App:
             messagebox.showerror("Print Tunnel",str(exc))
 
     def beacon(self):
-        s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+        sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        try:
+            sock.bind(("0.0.0.0",UDP_PORT))
+            sock.settimeout(0.25)
+            next_beacon=0
+            while not self.stop.is_set():
+                now=time.time()
+                if now>=next_beacon:
+                    try:
+                        msg={"type":"BEACON","protocol":3,"server":local_ip(),
+                             "printers":[{"name":n,"port":p} for p,n in self.routes.items()]}
+                        sock.sendto(json.dumps(msg).encode("utf-8"),("255.255.255.255",UDP_PORT))
+                    except Exception as exc: self.log("Discovery broadcast error: %s"%exc)
+                    next_beacon=now+1.0
+                try:
+                    data,addr=sock.recvfrom(8192)
+                    packet=json.loads(data.decode("utf-8"))
+                    if packet.get("type")=="HELLO" and packet.get("protocol")==3:
+                        device=str(packet.get("device") or addr[0])[:128]
+                        self.clients[addr[0]]={"device":device,"last_seen":time.time()}
+                        response={"type":"ACK","protocol":3,"server":local_ip(),
+                                  "printers":[{"name":n,"port":p} for p,n in self.routes.items()]}
+                        sock.sendto(json.dumps(response).encode("utf-8"),addr)
+                        self.logs.put("__CLIENTS__")
+                except socket.timeout:
+                    pass
+                except Exception as exc:
+                    self.log("Heartbeat packet error: %s"%exc)
+        except Exception as exc:
+            self.log("Discovery socket failed: %s"%exc)
+        finally:
+            sock.close()
+
+    def health_listener(self):
         while not self.stop.is_set():
+            srv=None
             try:
-                msg={"protocol":2,"server":local_ip(),"printers":[{"name":n,"port":p} for p,n in self.routes.items()]}
-                s.sendto(json.dumps(msg).encode("utf-8"),("255.255.255.255",UDP_PORT))
-            except Exception as exc: self.log("Discovery error: %s"%exc)
-            self.stop.wait(2)
-        s.close()
+                srv=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+                srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                srv.bind(("0.0.0.0",HEALTH_PORT)); srv.listen(16); srv.settimeout(1)
+                self.log("Health-check listener ready on TCP %d"%HEALTH_PORT)
+                while not self.stop.is_set():
+                    try: conn,addr=srv.accept()
+                    except socket.timeout: continue
+                    try:
+                        conn.settimeout(2)
+                        data=conn.recv(32)
+                        if data.strip()==b"PING": conn.sendall(b"PONG\\n")
+                    except Exception:
+                        pass
+                    finally: conn.close()
+            except Exception as exc:
+                self.log("Health listener restarting: %s"%exc); self.stop.wait(2)
+            finally:
+                if srv: srv.close()
 
     def listen(self,printer,port):
         while not self.stop.is_set():
