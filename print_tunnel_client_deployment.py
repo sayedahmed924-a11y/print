@@ -109,20 +109,27 @@ if ($existing) {
     if result <= 32:
         raise OSError(f"Windows administrator approval could not be started (code {result})")
 
-    pythonw = None
-    import shutil
-    pythonw = shutil.which("pythonw.exe")
-    if not pythonw:
-        candidate = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-        pythonw = candidate if os.path.isfile(candidate) else sys.executable
-    proxy_script = os.path.join(script_dir, "print_tunnel_client_proxy.py")
-    if not os.path.isfile(proxy_script):
-        raise FileNotFoundError("print_tunnel_client_proxy.py was not found")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.Popen(
-        [pythonw, proxy_script], cwd=script_dir,
-        creationflags=flags, close_fds=True
-    )
+    if getattr(sys, "frozen", False):
+        # In packaged mode, start a second silent instance of this same EXE.
+        subprocess.Popen(
+            [sys.executable, "--proxy"], cwd=script_dir,
+            creationflags=flags, close_fds=True
+        )
+    else:
+        # Keep source-mode development compatible with a normal Python install.
+        import shutil
+        pythonw = shutil.which("pythonw.exe")
+        if not pythonw:
+            candidate = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            pythonw = candidate if os.path.isfile(candidate) else sys.executable
+        proxy_script = os.path.join(script_dir, "print_tunnel_client_proxy.py")
+        if not os.path.isfile(proxy_script):
+            raise FileNotFoundError("print_tunnel_client_proxy.py was not found")
+        subprocess.Popen(
+            [pythonw, proxy_script], cwd=script_dir,
+            creationflags=flags, close_fds=True
+        )
     return config_path
 
 
