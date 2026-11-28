@@ -4,12 +4,11 @@ Windows LAN printer sharing over a local network. Each USB printer remains attac
 
 ## Architecture (protocol v3 - secure bridge)
 
-- UDP 9102: automatic server discovery and heartbeat.
-- UDP 9102: version 3 discovery beacons.
+- UDP 9102: version 3 automatic server discovery and heartbeat.
 - TCP 9200-9299: one TLS-protected framed job endpoint per printer on each server.
 - The client installs a Windows printer port to 127.0.0.1; a local bridge captures the RAW stream, persists it, then forwards it using TLS.
 - Each server advertises its stable server ID, IP (from the UDP sender), printer name, installed Windows driver name, and dedicated TCP port.
-- The client lists printers from every live server and creates a Windows Standard TCP/IP port for the selected printer.
+- The client lists printers from every live server and creates a Windows Standard TCP/IP port on loopback for the selected printer; the local bridge forwards jobs securely.
 - A separate queue and worker per printer prevents one printer's jobs from being routed to another printer.
 - Each printer queue processes jobs sequentially; multiple clients can submit jobs concurrently.
 - Job frames include a UUID, printer target, byte length, SHA-256 digest and HMAC-SHA256 authentication.
@@ -23,7 +22,7 @@ Windows LAN printer sharing over a local network. Each USB printer remains attac
 - Python 3.10 or newer.
 - The printer must already be installed and working on its server computer.
 - The same compatible Windows printer driver must also be installed on each client before adding that printer.
-- Install optional tray dependencies: `pip install -r requirements.txt`.
+- Install required TLS and optional tray dependencies: `python -m pip install -r requirements.txt`.
 
 ## Run
 
