@@ -145,3 +145,46 @@ The client trusts the exact copied self-signed certificate as its TLS trust anch
 - The current identity type is `windows_queue`: it identifies the configured Windows queue, not cryptographic proof of a physical USB device. USB serial/PnP instance identifiers are not guaranteed to be exposed for every printer and require device-specific Windows mapping before they can be treated as hardware identity.
 - Do not delete `server_id` or `identities.sqlite3` during upgrades or backups. Restoring these files preserves server and queue identity.
 - Mutual TLS client certificates, per-client enrollment/revocation and per-printer authorization are not enabled by this identity layer. The current transport still uses the existing per-server token and server-authenticated TLS; deploy only on a trusted private LAN with securely provisioned credentials.
+
+
+## Per-client mutual TLS authentication and printer permissions
+
+The secure job listener now requires a client certificate (TLS mutual authentication). A valid server certificate/token alone is no longer sufficient to submit a job.
+
+### Enroll a client (run on the printer server)
+
+Run from an elevated PowerShell window in the project folder. Use the stable `printer_id` shown in the server's discovery beacon/log or the client discovery list. Repeat `--printer-id` to authorize more than one printer:
+
+```powershell
+python enroll_print_client.py --name "Office PC 01" --printer-id "11111111-2222-4333-8444-555555555555" --output "C:\\PrintTunnelEnrollments\\Office-PC-01"
+```
+
+The enrollment folder contains `server.crt`, `server.token`, `client.crt`, `client.key` and `enrollment.json`. Transfer it using a protected administrative share or offline media. On the client, place these files in:
+
+```
+C:\\ProgramData\\PrintTunnel\\servers\\<server_id>\\
+```
+
+Keep `client.key` secret and readable only by the intended client account and administrators. Never copy one client's private key to another device. The enrollment utility registers the certificate fingerprint and printer allow-list in the server's `clients.sqlite3` database. The server private key remains on the server.
+
+### Revoke a client or change its printer access
+
+Run these commands on the server:
+
+```powershell
+python manage_print_clients.py --revoke-client "<client_uuid>"
+python manage_print_clients.py --grant-printer "<client_uuid>" "<printer_uuid>"
+python manage_print_clients.py --revoke-printer "<client_uuid>" "<printer_uuid>"
+```
+
+Revoking a client disables its certificate immediately for new TLS print sessions. Printer permissions are checked against the authenticated certificate and the exact `printer_id` included in the signed job metadata. The job HMAC also covers the printer UUID, preventing a job from being redirected to another queue without invalidating its signature. Decisions are recorded in `clients.sqlite3` (`print_audit` table).
+
+### Security and migration notes
+
+- Existing client installations that have only `server.crt` and `server.token` will no longer be able to submit jobs. Enroll each client and provision its own `client.crt` and `client.key` before upgrading that client.
+- Every client must have a distinct certificate and private key. Never reuse credentials across client computers.
+- The current self-signed server certificate also acts as the local signing trust anchor for client certificates. Protect `server.key` as a CA private key. Replacing it requires re-enrolling clients.
+- The current printer identity is a persistent Windows queue UUID, not a guaranteed physical USB serial number. A model/brand match is never used as authorization.
+- Discovery beacons remain unauthenticated locators. A discovered server cannot install itself as trusted: the client still requires manually provisioned per-server trust and client credentials.
+- Protect `clients.sqlite3`, `server.key`, client private keys and enrollment exports with Windows ACLs and backups. This code does not yet integrate private keys with Windows Certificate Store/DPAPI; enrollment file transfer and ACL hardening remain administrator responsibilities.
+- A failed mutual-TLS handshake is rejected before job bytes are accepted. A trusted but unenrolled, revoked, or printer-unauthorized certificate is rejected before the job is stored.
