@@ -283,10 +283,10 @@ class App:
                 if self.stop.is_set(): break
                 if not os.path.isfile(path):
                     self.store.update(jid,"failed","Saved job file missing")
-                    self.root.after(0,self.refresh); continue
+                    self.logs.put("__REFRESH__"); continue
                 self.store.update(jid,"printing","")
                 self.store.attempt(jid)
-                self.root.after(0,self.refresh)
+                self.logs.put("__REFRESH__")
                 try:
                     spool_raw(printer,path,jid)
                     self.store.update(jid,"done","Accepted by Windows spooler; physical output not confirmed")
@@ -296,7 +296,7 @@ class App:
                 except Exception as exc:
                     self.store.update(jid,"failed",str(exc))
                     self.log("Job %s failed: %s"%(jid,exc))
-                self.root.after(0,self.refresh)
+                self.logs.put("__REFRESH__")
 
     def close(self):
         self.stop.set()
