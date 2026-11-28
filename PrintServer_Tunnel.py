@@ -1,219 +1,365 @@
+"""Print Tunnel server: one USB-printer host can serve many LAN clients.
+
+Discovery: UDP/9102. Each printer receives a stable TCP RAW port in 9200-9299.
+Run on Windows with the printer installed locally.
+"""
 import ctypes
-from ctypes import byref, c_ulong, c_void_p, windll
+import hashlib
+import json
 import os
+import platform
 import queue
 import socket
 import subprocess
-import sys
 import threading
 import time
 import tkinter as tk
+import uuid
+from ctypes import wintypes
 from tkinter import scrolledtext
 
-# 1. Self-Elevate to Administrator
-if not windll.shell32.IsUserAnAdmin():
-    windll.shell32.ShellExecuteW(
-        None, "runas", sys.executable, " ".join(sys.argv), None, 1
+DISCOVERY_PORT = 9102
+FIRST_PRINTER_PORT = 9200
+PORT_COUNT = 100
+CACHE_DIR = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "PrintTunnel", "jobs")
+MAX_JOB_BYTES = 1024 * 1024 * 1024
+BEACON_INTERVAL = 1.5
+
+if platform.system() != "Windows":
+    raise SystemExit("Print Tunnel Server is supported on Windows only.")
+
+os.makedirs(CACHE_DIR, exist_ok=True)
+
+
+def powershell_json(command):
+    wrapped = "$OutputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); " + command
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapped],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20
     )
-    sys.exit(0)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "PowerShell command failed")
+    raw = result.stdout.strip()
+    if not raw:
+        return []
+    data = json.loads(raw)
+    return data if isinstance(data, list) else [data]
 
-# 2. Prevent Windows from Sleeping while Server is Running
-ES_CONTINUOUS = 0x80000000
-ES_SYSTEM_REQUIRED = 0x00000001
-ES_AWAYMODE_REQUIRED = 0x00000040
-try:
-    windll.kernel32.SetThreadExecutionState(
-        ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED
-    )
-except Exception:
-    pass
 
-# 3. Disable Power Saving on Ethernet Card (Keep LAN alive)
-subprocess.run(
-    'powershell -Command "Get-NetAdapter | Set-NetAdapterPowerManagement -AllowComputerToTurnOffDevice Disabled -ErrorAction SilentlyContinue" >nul 2>&1',
-    shell=True,
-)
-
-# 4. Open Firewall Ports and Set Network to Private
-subprocess.run(
-    'netsh advfirewall firewall add rule name="PrintTunnel" dir=in action=allow protocol=ANY localport=9100-9105 profile=any >nul 2>&1',
-    shell=True,
-)
-subprocess.run(
-    'powershell -Command "Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue" >nul 2>&1',
-    shell=True,
-)
-
-CACHE_DIR = r"C:\PrintTunnelCache"
-if not os.path.exists(CACHE_DIR):
-    try:
-        os.makedirs(CACHE_DIR)
-    except Exception:
-        pass
-
-winspool = windll.winspooldrv
+def stable_port(name, used):
+    digest = hashlib.sha256(name.casefold().encode("utf-8")).digest()
+    start = int.from_bytes(digest[:4], "big") % PORT_COUNT
+    for offset in range(PORT_COUNT):
+        candidate = FIRST_PRINTER_PORT + ((start + offset) % PORT_COUNT)
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+    raise RuntimeError("Maximum supported printers per server is 100.")
 
 
 class DOC_INFO_1(ctypes.Structure):
     _fields_ = [
-        ("pDocName", ctypes.c_wchar_p),
-        ("pOutputFile", ctypes.c_wchar_p),
-        ("pDatatype", ctypes.c_wchar_p),
+        ("pDocName", wintypes.LPWSTR),
+        ("pOutputFile", wintypes.LPWSTR),
+        ("pDatatype", wintypes.LPWSTR),
     ]
 
 
-class PrintServerApp:
+class PrintSpooler:
+    def __init__(self):
+        self.dll = ctypes.WinDLL("winspool.drv", use_last_error=True)
+        self.dll.OpenPrinterW.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.HANDLE), wintypes.LPVOID]
+        self.dll.OpenPrinterW.restype = wintypes.BOOL
+        self.dll.ClosePrinter.argtypes = [wintypes.HANDLE]
+        self.dll.ClosePrinter.restype = wintypes.BOOL
+        self.dll.StartDocPrinterW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID]
+        self.dll.StartDocPrinterW.restype = wintypes.DWORD
+        self.dll.StartPagePrinter.argtypes = [wintypes.HANDLE]
+        self.dll.StartPagePrinter.restype = wintypes.BOOL
+        self.dll.WritePrinter.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        self.dll.WritePrinter.restype = wintypes.BOOL
+        self.dll.EndPagePrinter.argtypes = [wintypes.HANDLE]
+        self.dll.EndPagePrinter.restype = wintypes.BOOL
+        self.dll.EndDocPrinter.argtypes = [wintypes.HANDLE]
+        self.dll.EndDocPrinter.restype = wintypes.BOOL
 
+    def print_raw_file(self, printer_name, path):
+        handle = wintypes.HANDLE()
+        if not self.dll.OpenPrinterW(printer_name, ctypes.byref(handle), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        document_started = False
+        page_started = False
+        try:
+            info = DOC_INFO_1("Print Tunnel network job", None, "RAW")
+            job_id = self.dll.StartDocPrinterW(handle, 1, ctypes.byref(info))
+            if not job_id:
+                raise ctypes.WinError(ctypes.get_last_error())
+            document_started = True
+            if not self.dll.StartPagePrinter(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            page_started = True
+            with open(path, "rb") as stream:
+                while True:
+                    chunk = stream.read(65536)
+                    if not chunk:
+                        break
+                    buffer = ctypes.create_string_buffer(chunk)
+                    written = wintypes.DWORD(0)
+                    ok = self.dll.WritePrinter(handle, buffer, len(chunk), ctypes.byref(written))
+                    if not ok or written.value != len(chunk):
+                        raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            if page_started:
+                self.dll.EndPagePrinter(handle)
+            if document_started:
+                self.dll.EndDocPrinter(handle)
+            self.dll.ClosePrinter(handle)
+
+
+class PrintServerApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Print Tunnel Master Server")
-        self.root.geometry("540x480")
-        self.root.resizable(False, False)
-
+        self.root.title("Print Tunnel - Server")
+        self.root.geometry("650x500")
+        self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
         self.hostname = socket.gethostname()
-        self.printers_list = self.detect_printers()
+        self.server_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.hostname}-{uuid.getnode()}"))
+        self.events = queue.Queue()
+        self.stop_event = threading.Event()
+        self.printers = []
+        self.printer_ports = {}
+        self.queues = {}
+        self.listeners = {}
+        self.refresh_lock = threading.Lock()
+        self.refresh_in_progress = False
+        self.spooler = PrintSpooler()
 
-        tk.Label(
-            root, text="Print Tunnel Master Server", font=("Arial", 15, "bold")
-        ).pack(pady=8)
+        tk.Label(root, text="Print Tunnel Server", font=("Arial", 16, "bold")).pack(pady=8)
+        self.status = tk.Label(root, text="Starting printer discovery...", bg="#ffc107", pady=8)
+        self.status.pack(fill="x", padx=12)
+        self.printer_list = tk.Listbox(root, height=9, font=("Arial", 10))
+        self.printer_list.pack(fill="both", expand=True, padx=12, pady=8)
+        self.log_box = scrolledtext.ScrolledText(root, height=10, state="disabled")
+        self.log_box.pack(fill="both", expand=True, padx=12, pady=8)
+        tk.Button(root, text="Hide to background", command=self.hide_window).pack(pady=4)
 
-        self.status_lamp = tk.Label(
-            root,
-            text=f"CONNECTED | Broadcasting ({len(self.printers_list)}) Printers",
-            font=("Arial", 11, "bold"),
-            bg="#198754",
-            fg="white",
-            pady=8,
-        )
-        self.status_lamp.pack(fill="x", padx=15, pady=5)
+        threading.Thread(target=self.refresh_printers, daemon=True).start()
+        threading.Thread(target=self.broadcast_loop, daemon=True).start()
+        threading.Thread(target=self.ui_event_loop, daemon=True).start()
+        self.root.after(1000, self.drain_events)
+        self.root.after(2500, self.setup_tray)
+        self.root.after(30000, self.schedule_printer_refresh)
 
-        info_frame = tk.LabelFrame(
-            root,
-            text=f" Server Hostname: [{self.hostname}] - Active Printers ",
-            font=("Arial", 9, "bold"),
-            padx=10,
-            pady=5,
-        )
-        info_frame.pack(fill="x", padx=15, pady=5)
+    def log(self, message):
+        self.events.put(("log", f"[{time.strftime('%H:%M:%S')}] {message}"))
 
-        for p in self.printers_list:
-            tk.Label(
-                info_frame,
-                text=f"[PRINTER] {p}",
-                font=("Arial", 9, "bold"),
-                fg="#0d6efd",
-                anchor="w",
-            ).pack(fill="x")
+    def schedule_printer_refresh(self):
+        if not self.stop_event.is_set() and not self.refresh_in_progress:
+            self.refresh_in_progress = True
+            threading.Thread(target=self.refresh_printers, daemon=True).start()
+        if not self.stop_event.is_set() and self.root.winfo_exists():
+            self.root.after(30000, self.schedule_printer_refresh)
 
-        self.log_box = scrolledtext.ScrolledText(
-            root, width=62, height=13, state="disabled"
-        )
-        self.log_box.pack(pady=8)
-
-        self.log("Server initialized. Firewall unlocked. Sleep prevention active.")
-
-        threading.Thread(target=self.broadcast_beacon, daemon=True).start()
-        threading.Thread(target=self.tunnel_engine, daemon=True).start()
-
-    def log(self, msg):
-        self.log_box.config(state="normal")
-        self.log_box.insert(tk.END, f"[{time.strftime('%H:%M:%S')}] {msg}\n")
-        self.log_box.see(tk.END)
-        self.log_box.config(state="disabled")
-
-    def detect_printers(self):
-        cmd = 'powershell -Command "Get-Printer | Select-Object -ExpandProperty Name"'
-        res = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-        printers = [
-            line.strip() for line in res.stdout.splitlines() if line.strip()
-        ]
-        return printers if printers else ["Default_Printer"]
-
-    def broadcast_beacon(self):
-        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        printers_str = ";".join(self.printers_list)
-        msg = f"TUNNEL_DATA:{self.hostname}:{printers_str}".encode("utf-8")
-        while True:
-            try:
-                udp.sendto(msg, ("<broadcast>", 9102))
-            except Exception:
-                pass
-            time.sleep(1)
-
-    def purge_busy_state(self, printer_name):
+    def refresh_printers(self):
+        if not self.refresh_lock.acquire(blocking=False):
+            self.refresh_in_progress = False
+            return
         try:
-            h = c_void_p()
-            if winspool.OpenPrinterW(printer_name, byref(h), None):
-                winspool.SetPrinterW(h, 0, None, 3)  # PRINTER_CONTROL_PURGE
-                winspool.ClosePrinter(h)
-        except Exception:
-            pass
+            items = powershell_json("Get-Printer | Select-Object Name,DriverName,PrinterStatus,JobCount,WorkOffline | ConvertTo-Json -Compress")
+            items = [p for p in items if p.get("Name") and p.get("DriverName")]
+            used = set(self.printer_ports.values())
+            current = []
+            for item in sorted(items, key=lambda x: x["Name"].casefold()):
+                name = item["Name"]
+                if name in self.printer_ports:
+                    port = self.printer_ports[name]
+                else:
+                    port = stable_port(name, used)
+                    self.printer_ports[name] = port
+                status = "Offline" if item.get("WorkOffline") else str(item.get("PrinterStatus", "Unknown"))
+                entry = {
+                    "name": name, "driver": item["DriverName"], "port": port,
+                    "status": status, "jobs": int(item.get("JobCount") or 0)
+                }
+                current.append(entry)
+                if port not in self.queues:
+                    self.queues[port] = queue.Queue()
+                    # Recover complete jobs left on disk after an unexpected shutdown.
+                    prefix = f"{port}_"
+                    for cached_name in sorted(os.listdir(CACHE_DIR)):
+                        if cached_name.startswith(prefix) and cached_name.endswith(".raw"):
+                            self.queues[port].put(os.path.join(CACHE_DIR, cached_name))
+                    threading.Thread(target=self.print_worker, args=(entry,), daemon=True).start()
+                    threading.Thread(target=self.tcp_listener, args=(entry,), daemon=True).start()
+            self.printers = current
+            self.events.put(("printers", None))
+            self.log(f"Detected {len(self.printers)} installed printer(s).")
+            self.open_firewall()
+        except Exception as exc:
+            self.log(f"Printer detection failed: {exc}")
+            self.events.put(("status", "Printer scan failed - check Windows Print Spooler"))
+        finally:
+            self.refresh_in_progress = False
+            self.refresh_lock.release()
 
-    def tunnel_engine(self):
-        default_printer = self.printers_list[0]
-        q = queue.Queue()
+    def open_firewall(self):
+        command = (
+            'netsh advfirewall firewall add rule name="PrintTunnel Discovery" '
+            'dir=in action=allow protocol=UDP localport=9102 profile=private'
+        )
+        subprocess.run(command, shell=True, capture_output=True)
+        command = (
+            'netsh advfirewall firewall add rule name="PrintTunnel Printer Ports" '
+            'dir=in action=allow protocol=TCP localport=9200-9299 profile=private'
+        )
+        subprocess.run(command, shell=True, capture_output=True)
 
-        def worker():
-            while True:
-                job_file = q.get()
-                self.purge_busy_state(default_printer)
-                try:
-                    self.log(f"Pumping raw print job to: [{default_printer}]")
-                    h = c_void_p()
-                    if winspool.OpenPrinterW(
-                        default_printer, byref(h), None
-                    ):
-                        doc = DOC_INFO_1("Tunnel Print Job", None, "RAW")
-                        winspool.StartDocPrinterW(h, 1, byref(doc))
-                        winspool.StartPagePrinter(h)
-                        with open(job_file, "rb") as f:
-                            while chunk := f.read(65536):
-                                written = c_ulong(0)
-                                winspool.WritePrinter(
-                                    h, chunk, len(chunk), byref(written)
-                                )
-                        winspool.EndPagePrinter(h)
-                        winspool.EndDocPrinter(h)
-                        winspool.ClosePrinter(h)
+    def broadcast_loop(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        while not self.stop_event.is_set():
+            payload = {
+                "protocol": "print-tunnel",
+                "version": 2,
+                "server_id": self.server_id,
+                "hostname": self.hostname,
+                "printers": self.printers,
+                "sent_at": time.time(),
+            }
+            try:
+                sock.sendto(json.dumps(payload, ensure_ascii=False).encode("utf-8"), ("255.255.255.255", DISCOVERY_PORT))
+            except OSError as exc:
+                self.log(f"Discovery broadcast error: {exc}")
+            self.stop_event.wait(BEACON_INTERVAL)
+        sock.close()
 
-                        try:
-                            os.remove(job_file)
-                        except Exception:
-                            pass
-                        self.log("Print job completed successfully.")
-                except Exception as e:
-                    self.log(f"Print error: {e}")
-                q.task_done()
-
-        threading.Thread(target=worker, daemon=True).start()
-
-        # Resilient Socket Server Loop (Auto-heals upon Wake from Sleep)
-        while True:
+    def tcp_listener(self, printer):
+        port = printer["port"]
+        while not self.stop_event.is_set():
+            server = None
             try:
                 server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                server.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                server.bind(("0.0.0.0", 9100))
-                server.listen(15)
+                server.bind(("0.0.0.0", port))
+                server.listen(32)
+                server.settimeout(1.0)
+                self.log(f"Listening for [{printer['name']}] on TCP/{port}.")
+                while not self.stop_event.is_set():
+                    try:
+                        conn, address = server.accept()
+                    except socket.timeout:
+                        continue
+                    threading.Thread(target=self.receive_job, args=(conn, address, printer), daemon=True).start()
+            except OSError as exc:
+                self.log(f"Port {port} listener restarting: {exc}")
+                self.stop_event.wait(2)
+            finally:
+                if server:
+                    server.close()
 
+    def receive_job(self, conn, address, printer):
+        path = os.path.join(CACHE_DIR, f"{printer['port']}_{time.time_ns()}.part")
+        total = 0
+        try:
+            conn.settimeout(60)
+            with conn, open(path, "wb") as stream:
                 while True:
-                    conn, _ = server.accept()
-                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    path = os.path.join(
-                        CACHE_DIR, f"job_{int(time.time()*1000)}.raw"
-                    )
-                    with open(path, "wb") as f:
-                        while True:
-                            data = conn.recv(65536)
-                            if not data:
-                                break
-                            f.write(data)
-                    conn.close()
-                    q.put(path)
-            except Exception:
-                time.sleep(1)
+                    data = conn.recv(65536)
+                    if not data:
+                        break
+                    total += len(data)
+                    if total > MAX_JOB_BYTES:
+                        raise ValueError("Print job exceeds 1 GB limit")
+                    stream.write(data)
+            if total == 0:
+                os.remove(path)
+                return
+            final_path = path[:-5] + ".raw"
+            os.replace(path, final_path)
+            self.queues[printer["port"]].put(final_path)
+            self.log(f"Received {total:,} bytes from {address[0]} for [{printer['name']}].")
+        except Exception as exc:
+            self.log(f"Receive error for [{printer['name']}]: {exc}")
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+    def print_worker(self, printer):
+        work_queue = self.queues[printer["port"]]
+        while not self.stop_event.is_set():
+            try:
+                path = work_queue.get(timeout=1)
+            except queue.Empty:
                 continue
+            try:
+                self.spooler.print_raw_file(printer["name"], path)
+                self.log(f"Submitted job to Windows spooler: [{printer['name']}].")
+                os.remove(path)
+            except Exception as exc:
+                self.log(f"Print failed for [{printer['name']}]: {exc}. Job retained in cache.")
+            finally:
+                work_queue.task_done()
+
+    def ui_event_loop(self):
+        while not self.stop_event.is_set():
+            self.stop_event.wait(0.25)
+
+    def drain_events(self):
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == "log":
+                    self.log_box.configure(state="normal")
+                    self.log_box.insert(tk.END, value + "\n")
+                    self.log_box.see(tk.END)
+                    self.log_box.configure(state="disabled")
+                elif kind == "printers":
+                    self.printer_list.delete(0, tk.END)
+                    for p in self.printers:
+                        self.printer_list.insert(tk.END, f"{p['name']}  |  {p['status']}  |  Jobs: {p['jobs']}  |  TCP {p['port']}")
+                    self.status.configure(text=f"Broadcasting | {len(self.printers)} printer(s)", bg="#198754", fg="white")
+                elif kind == "status":
+                    self.status.configure(text=value, bg="#dc3545", fg="white")
+        except queue.Empty:
+            pass
+        if self.root.winfo_exists():
+            self.root.after(300, self.drain_events)
+
+    def setup_tray(self):
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+            icon_image = Image.new("RGB", (64, 64), "#145da0")
+            draw = ImageDraw.Draw(icon_image)
+            draw.rectangle((13, 9, 50, 38), fill="white", outline="white")
+            draw.rectangle((18, 30, 45, 53), fill="#dceeff", outline="white")
+            draw.line((22, 43, 41, 43), fill="#145da0", width=3)
+            menu = pystray.Menu(
+                pystray.MenuItem("Show Print Tunnel", lambda: self.root.after(0, self.show_window), default=True),
+                pystray.MenuItem("Exit", lambda: self.root.after(0, self.exit_app))
+            )
+            self.tray = pystray.Icon("PrintTunnelServer", icon_image, "Print Tunnel Server", menu)
+            threading.Thread(target=self.tray.run, daemon=True).start()
+        except Exception as exc:
+            self.log(f"Tray icon unavailable (install requirements.txt): {exc}")
+
+    def hide_window(self):
+        self.root.withdraw()
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+
+    def exit_app(self):
+        self.stop_event.set()
+        try:
+            if getattr(self, "tray", None):
+                self.tray.stop()
+        except Exception:
+            pass
+        self.root.destroy()
 
 
 if __name__ == "__main__":
