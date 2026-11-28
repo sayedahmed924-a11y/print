@@ -22,21 +22,28 @@ V3 automatic live LAN discovery and reconnect update on a separate development b
 - Use only on a trusted LAN: this stage does not encrypt traffic or authenticate clients.
 
 ## Firewall setup
-Run `Setup-PrintTunnel-Firewall.ps1` as Administrator on the server. It opens UDP 9102 and TCP 9200-9299 only for the Private firewall profile. Run `Remove-PrintTunnel-Firewall.ps1` to remove these rules. Set the LAN network profile to Private before setup.
+Run `Setup-PrintTunnel-Firewall.ps1` as Administrator on the server. It opens UDP 9102 and TCP 9199 plus 9200-9299 only for the Private firewall profile. Run `Remove-PrintTunnel-Firewall.ps1` to remove these rules. Set the LAN network profile to Private before setup.
 
 ## Dashboard and job safety
 The server dashboard lists received jobs and their status. `done` means Windows accepted the data into its spooler; it does not prove that paper physically printed. `uncertain` means the server stopped during submission. Check the physical printer and Windows queue before choosing Retry. Manual retry can produce a duplicate if the printer had already accepted the job.
 
 The job database is `PrintTunnelJobs.sqlite3`; do not delete it or the `PrintTunnelCache` folder while jobs need recovery. Cancel removes only the saved cache copy; it cannot retract a job already accepted by Windows.
 
-## Automatic startup
-Run `Install-PrintTunnel-Autostart.bat` as Administrator to create a Task Scheduler logon task for the current Windows user. It requires `pythonw.exe` on PATH and starts the dashboard at that user's interactive logon. Run `Remove-PrintTunnel-Autostart.bat` to remove the task. `Start-PrintTunnel-Server.bat` launches the server manually.
+## Background mode and system tray
+Both the server and client start hidden in the Windows notification area (the small icons beside the clock). Closing the small status window hides it; choose Exit from the tray menu to stop the process. Right-click the tray icon to open the status window or enable/disable Start with Windows for that machine and user.
+
+1. Install the tray dependencies once: run `Install-PrintTunnel-Dependencies.bat`.
+2. Start the server using `Start-PrintTunnel-Server.bat`; start each client using `Start-PrintTunnel-Client.bat`.
+3. In each tray icon menu, enable `Start with Windows` to launch that component at the current user's next Windows logon. This uses the current user's Run registry key and does not require a scheduled task or administrator rights.
+4. Alternatively, run `Install-PrintTunnel-Autostart.bat` on the server PC to enable server startup, and `Remove-PrintTunnel-Autostart.bat` to disable it.
+
+The server scans installed Windows printers every five seconds and updates the discovery broadcast. A client receives the printer name, port and driver name, then attempts to create/update its local Windows printer queue automatically when the same driver is already installed. If the driver is missing, install the matching manufacturer's driver first. Queue creation may require one-time administrator approval depending on Windows policy. No random or generic driver is selected automatically.
+
 
 ## Run
-1. Run PrintServer_V2.py on the server.
-2. Run PrintClient_V2.py on each client. Discovery, heartbeat and reconnect are automatic; no IP entry is needed.
-3. Install the matching printer queue once on each client (administrator rights and a compatible manufacturer driver are required).
-4. Print from Word or a browser through the normal Windows print dialog (Ctrl+P).
+1. Start the server and client with their .bat launchers or enable Start with Windows from their tray menus.
+2. Wait for the client icon to show Connected and for its queues to synchronize.
+3. Print from Word or a browser through the normal Windows print dialog (Ctrl+P).
 
 ## Recovery
 Completed pending jobs are stored in PrintTunnelCache as p<port>_<id>.raw. They are retried automatically while the server runs and after restart. Do not delete these files until resolved.
