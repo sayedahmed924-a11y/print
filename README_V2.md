@@ -3,6 +3,9 @@
 V2 is additive: the original PrintClient_Tunnel.py and PrintServer_Tunnel.py remain unchanged.
 
 ## Included
+- One server supports multiple independent client PCs simultaneously. Incoming TCP print connections are handled concurrently (up to 64 at once by default); completed jobs are queued centrally and submitted to the Windows Spooler in a controlled order.
+- Server logs the source IP for each received job and advertises active-client information in discovery broadcasts.
+- Client uses the server hostname for its Windows TCP/IP port where possible, reducing dependence on a changing DHCP address. A DHCP reservation for the server is recommended.
 - Automatic UDP LAN discovery; clients learn the server's current IP from the sender address, so DHCP changes are handled without manual IP entry.
 - One dedicated RAW TCP listener per installed server printer (ports 9200–9239), preventing the selected printer from being ignored.
 - Client printer list refreshes automatically.
@@ -22,7 +25,7 @@ Client: python PrintClient_V2.py
 
 ## Network
 - UDP 9102 discovery broadcast.
-- TCP 9200–9239 RAW print data, one port per printer.
+- TCP 9200–9239 RAW print data, one port per printer; multiple clients may use these ports concurrently.
 - Permit these ports only on a trusted private LAN. Never expose them to the Internet.
 - No Windows Printer Sharing is used.
 
