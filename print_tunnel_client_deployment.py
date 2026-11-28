@@ -31,13 +31,11 @@ def build_config(server, printer, state_dir):
     credential_dir = os.path.join(state_dir, "servers", server_id)
     ca_file = os.path.join(credential_dir, "server.crt")
     token_file = os.path.join(credential_dir, "server.token")
+    # Trust anchor and token are provisioned automatically from LAN discovery.
+    if not all(os.path.isfile(path) for path in (ca_file, token_file)):
+        raise FileNotFoundError("The server has not completed automatic LAN provisioning yet.")
     client_cert_file = os.path.join(credential_dir, "client.crt")
     client_key_file = os.path.join(credential_dir, "client.key")
-    if not all(os.path.isfile(path) for path in (ca_file, token_file, client_cert_file, client_key_file)):
-        raise FileNotFoundError(
-            "Trusted credentials are missing. Copy this server's server.crt and "
-            "server.token to PrintTunnel\\servers\\" + server_id
-        )
 
     identity = hashlib.sha256(f"{server_id}:{port}".encode("utf-8")).digest()
     local_port = 12000 + int.from_bytes(identity[:4], "big") % 40000
