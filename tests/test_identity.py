@@ -13,6 +13,12 @@ class IdentityTests(unittest.TestCase):
             self.assertEqual(first, ensure_server_id(root))
             self.assertEqual(first, str(uuid.UUID(first)))
 
+    def test_legacy_server_id_is_preserved_on_migration(self):
+        with tempfile.TemporaryDirectory() as root:
+            legacy = str(uuid.uuid5(uuid.NAMESPACE_DNS, "old-host-old-mac"))
+            self.assertEqual(legacy, ensure_server_id(root, legacy))
+            self.assertEqual(legacy, ensure_server_id(root, str(uuid.uuid4())))
+
     def test_printer_ids_are_distinct_and_persistent(self):
         with tempfile.TemporaryDirectory() as root:
             store = PrinterIdentityStore(os.path.join(root, "identity.sqlite3"))
