@@ -34,8 +34,9 @@ Run `Install-PrintTunnel-Autostart.bat` as Administrator to create a Task Schedu
 
 ## Run
 1. Run PrintServer_V2.py on the server.
-2. Run PrintClient_V2.py on each client and install the matching driver queue.
-3. Print from Word or a browser through the normal Windows print dialog (Ctrl+P).
+2. Run PrintClient_V2.py on each client. Discovery, heartbeat and reconnect are automatic; no IP entry is needed.
+3. Install the matching printer queue once on each client (administrator rights and a compatible manufacturer driver are required).
+4. Print from Word or a browser through the normal Windows print dialog (Ctrl+P).
 
 ## Recovery
 Completed pending jobs are stored in PrintTunnelCache as p<port>_<id>.raw. They are retried automatically while the server runs and after restart. Do not delete these files until resolved.
