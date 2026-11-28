@@ -139,6 +139,7 @@ class PrintServerApp:
         self.refresh_lock = threading.Lock()
         self.refresh_in_progress = False
         self.printer_snapshot = {}
+        self.firewall_configured = False
         self.spooler = PrintSpooler()
         self.token = ensure_token(TOKEN_PATH)
         self.ledger = JobLedger(DATABASE_PATH)
@@ -272,7 +273,8 @@ class PrintServerApp:
             self.printer_snapshot = {p["name"]: dict(p) for p in current}
             self.events.put(("printers", None))
             self.log(f"Detected {len(self.printers)} installed printer(s).")
-            self.open_firewall()
+            if not self.firewall_configured:
+                self.firewall_configured = self.open_firewall()
         except Exception as exc:
             self.log(f"Printer detection failed: {exc}")
             self.events.put(("status", "Printer scan failed - check Windows Print Spooler"))
@@ -285,12 +287,13 @@ class PrintServerApp:
             'netsh advfirewall firewall add rule name="PrintTunnel Discovery" '
             'dir=in action=allow protocol=UDP localport=9102 profile=private'
         )
-        subprocess.run(command, shell=True, capture_output=True)
+        discovery = subprocess.run(command, shell=True, capture_output=True)
         command = (
             'netsh advfirewall firewall add rule name="PrintTunnel Printer Ports" '
             'dir=in action=allow protocol=TCP localport=9200-9299 profile=private'
         )
-        subprocess.run(command, shell=True, capture_output=True)
+        printer_ports = subprocess.run(command, shell=True, capture_output=True)
+        return discovery.returncode == 0 and printer_ports.returncode == 0
 
     def broadcast_loop(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
