@@ -188,3 +188,33 @@ Revoking a client disables its certificate immediately for new TLS print session
 - Discovery beacons remain unauthenticated locators. A discovered server cannot install itself as trusted: the client still requires manually provisioned per-server trust and client credentials.
 - Protect `clients.sqlite3`, `server.key`, client private keys and enrollment exports with Windows ACLs and backups. This code does not yet integrate private keys with Windows Certificate Store/DPAPI; enrollment file transfer and ACL hardening remain administrator responsibilities.
 - A failed mutual-TLS handshake is rejected before job bytes are accepted. A trusted but unenrolled, revoked, or printer-unauthorized certificate is rejected before the job is stored.
+
+
+## Build standalone Windows EXE files
+
+The repository includes `build_windows_exe.bat` to build two separate executables:
+
+- `dist\\PrintTunnel_Server.exe` — install/run on each Windows computer that has its own USB printer.
+- `dist\\PrintTunnel_Client.exe` — run on client computers. The client EXE also starts its own silent local RAW/TLS bridge process when a printer is deployed; a separate Python installation or proxy EXE is not needed.
+
+### Build steps
+
+1. On a Windows build computer, install Python 3.10 or newer and enable the Python Launcher (`py`).
+2. Download/clone this repository and switch to branch `feature/windows-exe-packaging`.
+3. Double-click `build_windows_exe.bat`.
+4. When the build succeeds, find both files in the `dist` folder.
+
+The script installs the packages from `requirements.txt` and PyInstaller, then creates one-file, windowed executables. Build on Windows for Windows; these executables are not cross-compiled from Linux/macOS.
+
+### Deployment and security
+
+- Copy only the server executable to printer-host computers and only the client executable to client computers.
+- Keep server identity, SQLite databases, TLS private keys, tokens, client certificates and spool files in `C:\\ProgramData\\PrintTunnel`; they are runtime data and must not be embedded in the executable.
+- Enroll each client separately on each server and copy its enrollment package securely to `C:\\ProgramData\\PrintTunnel\\servers\\<server_id>\\`.
+- The client executable's bridge mode is started internally using the `--proxy` argument and runs without opening a second GUI window.
+- Windows printer driver installation and printer queue creation may still require administrator approval. Required printer drivers must be installed on the client.
+- The build script creates the executables; it does not sign them. For organization-wide deployment, sign the EXE files with a trusted Windows code-signing certificate.
+
+### Validation note
+
+The packaging configuration is committed, but the EXE artifacts must be built and smoke-tested on a Windows machine. Verify server startup, client discovery, client enrollment, printer installation, printing, tray behavior, restart recovery and antivirus/SmartScreen behavior before production rollout.
