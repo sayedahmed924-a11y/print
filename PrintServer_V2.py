@@ -156,6 +156,9 @@ class App:
     def flush_logs(self):
         while not self.logs.empty():
             line=self.logs.get_nowait()
+            if line == "__REFRESH__":
+                self.refresh()
+                continue
             self.details.insert("end",line+"\n")
             self.details.see("end")
             if int(self.details.index("end-1c").split(".")[0])>100:
@@ -257,7 +260,7 @@ class App:
             except Exception: device=ip
             self.store.add(jid,ip,device,printer,port,size,final)
             self.log("Received job %s (%d bytes) from %s"%(jid,size,ip))
-            self.root.after(0,self.refresh)
+            self.logs.put("__REFRESH__")
         except Exception as exc:
             self.log("Receive failed from %s: %s"%(addr[0],exc))
             try:
@@ -272,7 +275,7 @@ class App:
             pending=[]
             for row in self.store.rows():
                 jid,status,path=row[0],row[6],row[9]
-                if row[5]==printer and status=="pending":
+                if row[4]==printer and status=="pending":
                     pending.append((jid,path))
             if not pending:
                 self.stop.wait(1); continue
@@ -297,8 +300,6 @@ class App:
 
     def close(self):
         self.stop.set()
-        try: self.store.close()
-        except Exception: pass
         self.root.destroy()
 
 if __name__=="__main__":
