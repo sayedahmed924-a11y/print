@@ -18,6 +18,7 @@ import uuid
 import ssl
 from print_tunnel_protocol import JobLedger, ensure_token, receive_job, send_ack
 from print_tunnel_identity import ensure_server_id, PrinterIdentityStore
+from print_tunnel_auth import ClientAuthStore
 from ctypes import wintypes
 from tkinter import scrolledtext
 
@@ -133,6 +134,7 @@ class PrintServerApp:
         legacy_server_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.hostname}-{uuid.getnode()}"))
         self.server_id = ensure_server_id(STATE_DIR, legacy_server_id)
         self.identity_store = PrinterIdentityStore(os.path.join(STATE_DIR, "identities.sqlite3"))
+        self.auth_store = ClientAuthStore(os.path.join(STATE_DIR, "clients.sqlite3"))
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.printers = []
@@ -210,6 +212,8 @@ class PrintServerApp:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile=cert_path, keyfile=key_path)
+        context.load_verify_locations(cafile=cert_path)
+        context.verify_mode = ssl.CERT_REQUIRED
         return context
 
     def log(self, message):
@@ -350,7 +354,11 @@ class PrintServerApp:
             with conn:
                 conn.settimeout(120)
                 with self.ssl_context.wrap_socket(conn, server_side=True) as secure:
-                    result = receive_job(secure, self.token, self.ledger, CACHE_DIR, printer)
+                    peer_certificate = secure.getpeercert(binary_form=True)
+                    result = receive_job(
+                        secure, self.token, self.ledger, CACHE_DIR, printer,
+                        self.auth_store, peer_certificate
+                    )
                     if not result["duplicate"] and result["status"] == "RECEIVED":
                         self.queues[printer["port"]].put(result["job_id"])
                     send_ack(secure, result)
