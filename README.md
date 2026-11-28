@@ -115,3 +115,15 @@ The client trusts the exact copied self-signed certificate as its TLS trust anch
 - The local proxy is a background process and must remain running while printing. The startup installer adds a separate bridge shortcut for client computers.
 - Windows printer drivers must be installed locally on each client and must output a RAW-compatible printer language for this forwarding mode.
 - This version has not yet been validated against your physical printer models. Test a short page, a multi-page document, concurrent clients, cable/network loss and server restart before production use.
+
+
+## Automatic printer deployment (client update)
+
+- Automatic deployment is enabled by default. Each discovered printer is considered independently; installation proceeds only if that server's certificate and token exist under `C:\\ProgramData\\PrintTunnel\\servers\\<server_id>\\`.
+- A UDP discovery beacon is only a locator, never proof of identity. The bridge validates the TLS certificate against that server's copied certificate and validates the certificate hostname against the discovered server hostname. Job HMAC uses that server's own token.
+- Each server/printer pair gets a distinct Windows queue, loopback port and local durable spool folder. Credentials and spool data are isolated per server.
+- The required Windows printer driver must already be installed. The client does not download or silently install drivers.
+- Windows may display an administrator approval prompt when a printer queue is created; the user/admin must approve it.
+- To disable automatic installation, create an empty `auto_install.disabled` file inside `C:\\ProgramData\\PrintTunnel\\`. Remove it to re-enable deployment.
+- Legacy setups using one shared `client.token` are not automatically migrated. Provision each server into its own folder before using automatic installation.
+- Deployment is attempted once per server/printer during a client process lifetime. After fixing missing credentials, driver or permissions, restart the client to retry.
