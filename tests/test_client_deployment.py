@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from print_tunnel_client_deployment import build_config
+from print_tunnel_client_deployment import build_config, refresh_server_endpoint
 
 
 class ClientDeploymentTests(unittest.TestCase):
@@ -22,6 +22,24 @@ class ClientDeploymentTests(unittest.TestCase):
             self.assertEqual(config["ca_file"], os.path.join(credential_dir, "server.crt"))
             self.assertEqual(config["remote_port"], 9201)
             self.assertTrue(12000 <= config["local_port"] <= 51999)
+
+
+    def test_refreshes_endpoint_for_same_trusted_server(self):
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            server_id = "12345678-abcd-1234-abcd-123456789012"
+            config_dir = os.path.join(root, "configs")
+            os.makedirs(config_dir)
+            config_path = os.path.join(config_dir, server_id + "_9201.json")
+            with open(config_path, "w", encoding="utf-8") as stream:
+                json.dump({"server_id": server_id, "remote_port": 9201, "server_ip": "192.168.1.10"}, stream)
+            self.assertTrue(refresh_server_endpoint({"server_id": server_id, "ip": "192.168.1.22", "hostname": "PRINT-SRV"}, {"port": 9201}, config_dir))
+            with open(config_path, "r", encoding="utf-8") as stream:
+                self.assertEqual(json.load(stream)["server_ip"], "192.168.1.22")
+
+    def test_endpoint_refresh_does_not_create_config_for_unknown_server(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertFalse(refresh_server_endpoint({"server_id": "12345678-abcd-1234-abcd-123456789012", "ip": "192.168.1.22"}, {"port": 9201}, root))
 
     def test_refuses_unprovisioned_server(self):
         with tempfile.TemporaryDirectory() as root:
