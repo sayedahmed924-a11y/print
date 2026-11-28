@@ -52,8 +52,8 @@ def read_frame_header(sock):
     return data
 
 
-def calculate_hmac(token, job_id, printer_port, length, digest):
-    message = f"{job_id}\n{printer_port}\n{length}\n{digest}".encode("utf-8")
+def calculate_hmac(token, job_id, printer_port, length, digest, printer_id=""):
+    message = f"{job_id}\n{printer_port}\n{printer_id}\n{length}\n{digest}".encode("utf-8")
     return hmac.new(token.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
@@ -157,13 +157,14 @@ class JobLedger:
             )
 
 
-def receive_job(sock, token, ledger, cache_dir, printer):
+def receive_job(sock, token, ledger, cache_dir, printer, auth_store=None, client_certificate=None):
     metadata = read_frame_header(sock)
     job_id = metadata.get("job_id")
     length = metadata.get("length")
     digest_expected = metadata.get("sha256")
     signature = metadata.get("hmac")
     port = metadata.get("printer_port")
+    printer_id = metadata.get("printer_id")
     if not isinstance(job_id, str) or len(job_id) > 64:
         raise ValueError("Invalid job ID")
     try:
@@ -172,13 +173,20 @@ def receive_job(sock, token, ledger, cache_dir, printer):
         raise ValueError("Job ID must be a UUID") from exc
     if port != printer["port"]:
         raise ValueError("Job targets a different printer port")
+    if not isinstance(printer_id, str) or printer_id != printer.get("printer_id"):
+        raise PermissionError("Job targets an unknown or mismatched printer identity")
     if not isinstance(length, int) or not 1 <= length <= MAX_JOB_BYTES:
         raise ValueError("Invalid job size")
     if not isinstance(digest_expected, str) or len(digest_expected) != 64:
         raise ValueError("Invalid SHA-256 digest")
-    expected_hmac = calculate_hmac(token, job_id, port, length, digest_expected)
+    expected_hmac = calculate_hmac(token, job_id, port, length, digest_expected, printer_id)
     if not isinstance(signature, str) or not hmac.compare_digest(signature, expected_hmac):
         raise PermissionError("Invalid client authentication token")
+    if auth_store is None or not client_certificate:
+        raise PermissionError("Mutual TLS client certificate is required")
+    client_id = auth_store.authorize(client_certificate, printer_id, job_id)
+    if not client_id:
+        raise PermissionError("Client certificate is not enrolled, has been revoked, or lacks printer permission")
 
     os.makedirs(cache_dir, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(prefix=f"{port}_{job_id}_", suffix=".part", dir=cache_dir)
