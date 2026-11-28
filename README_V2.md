@@ -45,3 +45,22 @@ Windows spooler acceptance does not guarantee physical output. Verify driver and
 
 ## Automatic live connection (V3)
 The server broadcasts a V3 beacon every second on UDP 9102. Each client replies with HELLO every two seconds. The server records the client's IP/device and returns ACK. The client additionally connects to TCP 9199 and requires a PONG response before showing CONNECTED. If either the heartbeat expires or TCP health check fails, the client shows DISCONNECTED and continues discovery/reconnection in the background. The server dashboard lists connected clients and removes entries after six seconds without heartbeat. Allow inbound UDP 9102 and TCP 9199, 9200-9299 on the server firewall. Existing client printer queues still need to be installed once; subsequent server discovery and reconnection are automatic.
+
+## Live LAN test (V3)
+Before testing, run `Setup-PrintTunnel-Firewall.ps1` as Administrator on the server while its network profile is Private. It opens UDP 9102 and TCP 9199 plus the printer ports TCP 9200-9299. Ensure all test PCs are on the same LAN/VLAN and that Wi-Fi client isolation is disabled.
+
+On each test client, close the normal `PrintClient_V2.py` window, then run:
+
+```bat
+python PrintTunnel_LAN_Diagnostic.py --duration 60
+```
+
+The diagnostic listens for the server beacon, sends HELLO heartbeats, counts ACK replies, and verifies TCP PING/PONG. Run it concurrently on several client PCs to test simultaneous clients. To test reconnect, stop the server, wait until the diagnostic reports DISCONNECTED, start the server again, and confirm it reports CONNECTED without restarting the diagnostic. The diagnostic cannot verify the network while the normal client is binding UDP 9102 on the same PC, so close that client first.
+
+For a local protocol-only check that does not require a server:
+
+```bat
+python PrintTunnel_LAN_Diagnostic.py --self-test
+```
+
+GitHub Actions also compiles the Python files on Windows with Python 3.8 and runs the protocol self-test. This automated check is not a substitute for the multi-PC LAN test above.
