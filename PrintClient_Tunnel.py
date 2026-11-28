@@ -165,6 +165,8 @@ class PrintClientApp:
         if not (
             os.path.isfile(os.path.join(credential_dir, "server.crt"))
             and os.path.isfile(os.path.join(credential_dir, "server.token"))
+            and os.path.isfile(os.path.join(credential_dir, "client.crt"))
+            and os.path.isfile(os.path.join(credential_dir, "client.key"))
         ):
             return
         for printer in printers:
