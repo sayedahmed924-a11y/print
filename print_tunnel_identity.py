@@ -5,6 +5,7 @@ USB device. Physical PnP identifiers are recorded when Windows exposes them.
 """
 import os
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -49,8 +50,8 @@ class PrinterIdentityStore:
                 queue_name TEXT PRIMARY KEY COLLATE NOCASE,
                 printer_id TEXT NOT NULL UNIQUE,
                 pnp_instance_id TEXT,
-                first_seen REAL NOT NULL DEFAULT (unixepoch()),
-                last_seen REAL NOT NULL DEFAULT (unixepoch())
+                first_seen REAL NOT NULL,
+                last_seen REAL NOT NULL
             )""")
 
     @contextmanager
@@ -82,18 +83,18 @@ class PrinterIdentityStore:
                 # but never silently transfer an existing queue UUID to another device.
                 if pnp and pnp != row[1]:
                     db.execute(
-                        "UPDATE printer_identities SET pnp_instance_id=?, last_seen=unixepoch() WHERE queue_name=?",
-                        (pnp, queue_name)
+                        "UPDATE printer_identities SET pnp_instance_id=?, last_seen=? WHERE queue_name=?",
+                        (pnp, time.time(), queue_name)
                     )
                 else:
                     db.execute(
                         "UPDATE printer_identities SET last_seen=unixepoch() WHERE queue_name=?",
-                        (queue_name,)
+                        (time.time(), queue_name)
                     )
                 return {"printer_id": row[0], "pnp_instance_id": pnp or row[1], "identity_type": "windows_queue"}
             printer_id = str(uuid.uuid4())
             db.execute(
-                "INSERT INTO printer_identities(queue_name, printer_id, pnp_instance_id) VALUES (?, ?, ?)",
-                (queue_name, printer_id, pnp)
+                "INSERT INTO printer_identities(queue_name, printer_id, pnp_instance_id, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)",
+                (queue_name, printer_id, pnp, time.time(), time.time())
             )
             return {"printer_id": printer_id, "pnp_instance_id": pnp, "identity_type": "windows_queue"}
