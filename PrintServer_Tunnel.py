@@ -17,6 +17,7 @@ import tkinter as tk
 import uuid
 import ssl
 from print_tunnel_protocol import JobLedger, ensure_token, receive_job, send_ack
+from print_tunnel_identity import ensure_server_id, PrinterIdentityStore
 from ctypes import wintypes
 from tkinter import scrolledtext
 
@@ -129,7 +130,9 @@ class PrintServerApp:
         self.root.geometry("650x500")
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
         self.hostname = socket.gethostname()
-        self.server_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.hostname}-{uuid.getnode()}"))
+        legacy_server_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.hostname}-{uuid.getnode()}"))
+        self.server_id = ensure_server_id(STATE_DIR, legacy_server_id)
+        self.identity_store = PrinterIdentityStore(os.path.join(STATE_DIR, "identities.sqlite3"))
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.printers = []
@@ -250,8 +253,11 @@ class PrintServerApp:
                 status = "Offline" if item.get("WorkOffline") else status_map.get(
                     status_code, str(status_code or "Unknown")
                 )
+                identity = self.identity_store.identify(name)
                 entry = {
-                    "name": name, "driver": item["DriverName"], "port": port,
+                    "name": name, "printer_id": identity["printer_id"],
+                    "identity_type": identity["identity_type"],
+                    "driver": item["DriverName"], "port": port,
                     "status": status, "jobs": int(item.get("JobCount") or 0)
                 }
                 previous = self.printer_snapshot.get(name)
