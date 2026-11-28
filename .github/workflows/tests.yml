@@ -1,0 +1,29 @@
+name: Print Tunnel tests
+
+on:
+  push:
+    branches:
+      - main
+      - feature/reliable-secure-print-protocol
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  protocol-tests:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile all Python files
+        run: python -m compileall -q .
+      - name: Install test dependency
+        run: python -m pip install cryptography
+      - name: Run protocol tests
+        run: python -m unittest discover -s tests -v
