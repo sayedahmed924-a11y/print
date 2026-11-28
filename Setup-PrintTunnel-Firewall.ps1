@@ -1,0 +1,10 @@
+#requires -version 2.0
+# Run as Administrator on the print server.
+$ErrorActionPreference = "Stop"
+netsh advfirewall firewall delete rule name="Print Tunnel V2 Discovery" | Out-Null
+netsh advfirewall firewall delete rule name="Print Tunnel V2 Jobs" | Out-Null
+netsh advfirewall firewall add rule name="Print Tunnel V2 Discovery" dir=in action=allow protocol=UDP localport=9102 profile=private
+if ($LASTEXITCODE -ne 0) { throw "Could not add UDP discovery firewall rule." }
+netsh advfirewall firewall add rule name="Print Tunnel V2 Jobs" dir=in action=allow protocol=TCP localport=9200-9299 profile=private
+if ($LASTEXITCODE -ne 0) { throw "Could not add TCP print firewall rule." }
+Write-Host "Print Tunnel V2 firewall rules installed for Private network profile."
