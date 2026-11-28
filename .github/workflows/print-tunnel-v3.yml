@@ -17,6 +17,8 @@ jobs:
       - name: Install tray dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile server, client, tray and diagnostic
-        run: python -m py_compile PrintServer_V2.py PrintClient_V2.py PrintTunnel_Tray.py PrintTunnel_LAN_Diagnostic.py
+        run: python -m py_compile PrintServer_V2.py PrintClient_V2.py PrintTunnel_Tray.py PrintTunnel_LAN_Diagnostic.py PrintTunnel_Discovery.py test_printtunnel_discovery.py
+      - name: Run adaptive discovery unit tests
+        run: python -m unittest test_printtunnel_discovery.py
       - name: Run protocol self-test
         run: python PrintTunnel_LAN_Diagnostic.py --self-test
