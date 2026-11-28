@@ -46,6 +46,7 @@ class PrintClientApp:
         self.auto_install_retry_after = {}
         self.auto_install_failures = {}
         self.auto_install_lock = threading.Lock()
+        self.install_queue = queue.Queue()
         self.last_notice = ""
         self.notice_until = 0.0
         self.proxy_process = None
@@ -74,6 +75,7 @@ class PrintClientApp:
         tk.Button(root, text="Hide to background", command=self.hide_window).pack(pady=4)
 
         threading.Thread(target=self.discovery_loop, daemon=True).start()
+        threading.Thread(target=self.printer_install_worker, daemon=True).start()
         self.root.after(300, self.refresh_ui)
         self.root.after(2500, self.setup_tray)
 
@@ -214,12 +216,19 @@ class PrintClientApp:
                 if time.time() < self.auto_install_retry_after.get(key, 0.0):
                     continue
                 self.auto_install_pending.add(key)
-            threading.Thread(
-                target=self.deploy_printer,
-                args=(snapshot, printer, True, key),
-                daemon=True
-            ).start()
+            self.install_queue.put((snapshot, printer, key))
 
+    def printer_install_worker(self):
+        """Serialize first-time queue installation to avoid stacked UAC prompts."""
+        while not self.stop_event.is_set():
+            try:
+                server, printer, key = self.install_queue.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            try:
+                self.deploy_printer(server, printer, True, key)
+            finally:
+                self.install_queue.task_done()
     def deploy_printer(self, server, printer, automatic=False, key=None):
         succeeded = False
         try:
