@@ -19,6 +19,7 @@ import ssl
 from print_tunnel_protocol import JobLedger, ensure_token, receive_job, send_ack
 from print_tunnel_identity import ensure_server_id, PrinterIdentityStore
 from print_tunnel_auth import ClientAuthStore
+from print_tunnel_startup import register_current_user_startup
 from ctypes import wintypes
 from tkinter import scrolledtext
 
@@ -130,6 +131,10 @@ class PrintServerApp:
         self.root.title("Print Tunnel - Server")
         self.root.geometry("650x500")
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
+        try:
+            register_current_user_startup("server", __file__)
+        except Exception as exc:
+            print(f"Print Tunnel startup registration unavailable: {exc}")
         self.hostname = socket.gethostname()
         legacy_server_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.hostname}-{uuid.getnode()}"))
         self.server_id = ensure_server_id(STATE_DIR, legacy_server_id)
@@ -460,6 +465,9 @@ class PrintServerApp:
 
 
 if __name__ == "__main__":
+    import sys
     root = tk.Tk()
     app = PrintServerApp(root)
+    if "--background" in sys.argv[1:]:
+        root.withdraw()
     root.mainloop()

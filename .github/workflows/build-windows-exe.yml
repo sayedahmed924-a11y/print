@@ -47,6 +47,7 @@ jobs:
           --hidden-import print_tunnel_protocol
           --hidden-import print_tunnel_identity
           --hidden-import print_tunnel_auth
+          --hidden-import print_tunnel_startup
           PrintServer_Tunnel.py
 
       - name: Build client executable
@@ -60,6 +61,8 @@ jobs:
           --hidden-import print_tunnel_protocol
           --hidden-import print_tunnel_client_deployment
           --hidden-import print_tunnel_health
+          --hidden-import print_tunnel_startup
+          --hidden-import print_tunnel_lan_trust
           --hidden-import print_tunnel_client_proxy
           PrintClient_Tunnel.py
 

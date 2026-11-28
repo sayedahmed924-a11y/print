@@ -98,14 +98,23 @@ if ($existing) {
 
     if sys.platform != "win32":
         raise OSError("Printer deployment is supported on Windows only")
-    import ctypes
-    result = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", "powershell.exe",
-        f"-NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded_script}",
-        None, 0
-    )
-    if result <= 32:
-        raise OSError(f"Windows administrator approval could not be started (code {result})")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # Wait for the elevated installer so a missing driver, UAC cancellation or
+    # Add-Printer failure is reported to the client and can be retried.
+    encoded_script_arg = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encoded_script
+    launcher = "$p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList " +
+        "'" + encoded_script_arg.replace("'", "''") + "' ; exit $p.ExitCode"
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", launcher],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=180, creationflags=flags
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("Windows printer installation timed out") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "Administrator approval was cancelled or printer installation failed").strip()
+        raise OSError(detail[-1200:])
 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if getattr(sys, "frozen", False):

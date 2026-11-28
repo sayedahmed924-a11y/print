@@ -16,6 +16,8 @@ import uuid
 from tkinter import messagebox
 from print_tunnel_client_deployment import build_config, launch_install, refresh_server_endpoint
 from print_tunnel_health import ServerHealthMonitor
+from print_tunnel_lan_trust import pin_server_credentials, ServerIdentityChangedError
+from print_tunnel_startup import register_current_user_startup, start_client_proxy
 
 DISCOVERY_PORT = 9102
 SERVER_TIMEOUT = 6.0
@@ -41,9 +43,22 @@ class PrintClientApp:
         self.stop_event = threading.Event()
         self.auto_install_pending = set()
         self.auto_install_attempted = set()
+        self.auto_install_retry_after = {}
+        self.auto_install_failures = {}
         self.auto_install_lock = threading.Lock()
+        self.install_queue = queue.Queue()
         self.last_notice = ""
         self.notice_until = 0.0
+        self.proxy_process = None
+        self.last_proxy_check = 0.0
+        try:
+            register_current_user_startup("client", __file__)
+        except Exception as exc:
+            self.events.put(("notice", f"Automatic startup registration unavailable: {exc}"))
+        try:
+            self.proxy_process = start_client_proxy(os.path.dirname(os.path.abspath(__file__)))
+        except Exception as exc:
+            self.events.put(("notice", f"Local print bridge could not start: {exc}"))
 
         tk.Label(root, text="Print Tunnel Client", font=("Arial", 16, "bold")).pack(pady=8)
         self.status = tk.Label(root, text="Searching for all Print Tunnel servers...", bg="#ffc107", pady=8)
@@ -60,6 +75,7 @@ class PrintClientApp:
         tk.Button(root, text="Hide to background", command=self.hide_window).pack(pady=4)
 
         threading.Thread(target=self.discovery_loop, daemon=True).start()
+        threading.Thread(target=self.printer_install_worker, daemon=True).start()
         self.root.after(300, self.refresh_ui)
         self.root.after(2500, self.setup_tray)
 
@@ -97,16 +113,14 @@ class PrintClientApp:
                     if isinstance(p, dict) and p.get("name") and isinstance(p.get("port"), int)
                     and 9200 <= p["port"] <= 9299 and p.get("driver")
                 ]
-                credential_dir = os.path.join(STATE_DIR, "servers", server_id)
-                os.makedirs(credential_dir, exist_ok=True)
-                for filename, value in (("server.crt", certificate), ("server.token", server_token)):
-                    destination = os.path.join(credential_dir, filename)
-                    temporary = destination + ".tmp"
-                    with open(temporary, "w", encoding="ascii") as stream:
-                        stream.write(value.strip() + chr(10))
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.replace(temporary, destination)
+                try:
+                    pin_server_credentials(STATE_DIR, server_id, certificate, server_token)
+                except ServerIdentityChangedError as exc:
+                    self.events.put(("notice", f"Server identity conflict for {server_id}: {exc}"))
+                    continue
+                except (ValueError, OSError) as exc:
+                    self.events.put(("notice", f"Invalid server credentials from {address[0]}: {exc}"))
+                    continue
                 seen_at = time.time()
                 presence = self.health.seen(server_id, seen_at)
                 with self.servers_lock:
@@ -129,6 +143,13 @@ class PrintClientApp:
 
     def refresh_ui(self):
         now = time.time()
+        if now - self.last_proxy_check >= 10.0:
+            self.last_proxy_check = now
+            if self.proxy_process is None or self.proxy_process.poll() is not None:
+                try:
+                    self.proxy_process = start_client_proxy(os.path.dirname(os.path.abspath(__file__)))
+                except Exception as exc:
+                    self.events.put(("notice", f"Local print bridge restart failed: {exc}"))
         expired = self.health.expire(now)
         with self.servers_lock:
             for key in expired:
@@ -192,18 +213,28 @@ class PrintClientApp:
             with self.auto_install_lock:
                 if key in self.auto_install_pending or key in self.auto_install_attempted:
                     continue
+                if time.time() < self.auto_install_retry_after.get(key, 0.0):
+                    continue
                 self.auto_install_pending.add(key)
-                self.auto_install_attempted.add(key)
-            threading.Thread(
-                target=self.deploy_printer,
-                args=(snapshot, printer, True, key),
-                daemon=True
-            ).start()
+            self.install_queue.put((snapshot, printer, key))
 
+    def printer_install_worker(self):
+        """Serialize first-time queue installation to avoid stacked UAC prompts."""
+        while not self.stop_event.is_set():
+            try:
+                server, printer, key = self.install_queue.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            try:
+                self.deploy_printer(server, printer, True, key)
+            finally:
+                self.install_queue.task_done()
     def deploy_printer(self, server, printer, automatic=False, key=None):
+        succeeded = False
         try:
             config = build_config(server, printer, STATE_DIR)
             launch_install(config, CONFIG_DIR, os.path.dirname(os.path.abspath(__file__)))
+            succeeded = True
             self.events.put((
                 "notice",
                 f"Windows installation requested: {config['queue_name']}. Approve the administrator prompt if shown."
@@ -214,6 +245,14 @@ class PrintClientApp:
             if key:
                 with self.auto_install_lock:
                     self.auto_install_pending.discard(key)
+                    if succeeded:
+                        self.auto_install_attempted.add(key)
+                        self.auto_install_failures.pop(key, None)
+                        self.auto_install_retry_after.pop(key, None)
+                    else:
+                        failures = self.auto_install_failures.get(key, 0) + 1
+                        self.auto_install_failures[key] = failures
+                        self.auto_install_retry_after[key] = time.time() + min(300, 5 * (2 ** min(failures - 1, 6)))
 
     def install_selected(self):
         selected = self.listbox.curselection()
@@ -275,4 +314,6 @@ if __name__ == "__main__":
     else:
         root = tk.Tk()
         app = PrintClientApp(root)
+        if "--background" in sys.argv[1:]:
+            root.withdraw()
         root.mainloop()
