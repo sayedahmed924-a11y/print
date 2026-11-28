@@ -174,6 +174,7 @@ def receive_job(sock, token, ledger, cache_dir, printer):
     fd, temp_path = tempfile.mkstemp(prefix=f"{port}_{job_id}_", suffix=".part", dir=cache_dir)
     digest = hashlib.sha256()
     remaining = length
+    final_path = None
     try:
         with os.fdopen(fd, "wb") as stream:
             while remaining:
@@ -198,10 +199,12 @@ def receive_job(sock, token, ledger, cache_dir, printer):
                 pass
         return result
     except Exception:
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
+        for candidate in (temp_path, final_path):
+            if candidate:
+                try:
+                    os.remove(candidate)
+                except OSError:
+                    pass
         raise
 
 
