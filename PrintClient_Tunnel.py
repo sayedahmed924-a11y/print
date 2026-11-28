@@ -8,10 +8,17 @@ import threading
 import time
 import tkinter as tk
 import queue
+import os
+import hashlib
+import shutil
+import sys
 from tkinter import messagebox
 
 DISCOVERY_PORT = 9102
 SERVER_TIMEOUT = 6.0
+PROGRAM_DATA = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
+STATE_DIR = os.path.join(PROGRAM_DATA, "PrintTunnel")
+CONFIG_DIR = os.path.join(STATE_DIR, "client_configs")
 
 if platform.system() != "Windows":
     raise SystemExit("Print Tunnel Client is supported on Windows only.")
@@ -60,7 +67,7 @@ class PrintClientApp:
             try:
                 data, address = sock.recvfrom(65535)
                 payload = json.loads(data.decode("utf-8"))
-                if payload.get("protocol") != "print-tunnel" or payload.get("version") != 2:
+                if payload.get("protocol") != "print-tunnel" or payload.get("version") != 3 or payload.get("secure_transport") != "TLS1.2+":
                     continue
                 server_id = payload.get("server_id")
                 printers = payload.get("printers", [])
@@ -126,13 +133,31 @@ class PrintClientApp:
         server, printer = self.rows[selected[0]]
         queue_name = f"PT-{server['hostname']}-{printer['name']}"
         port_name = f"PT_{server['server_id'][:8]}_{printer['port']}"
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        os.makedirs(STATE_DIR, exist_ok=True)
+        token_path = os.path.join(STATE_DIR, "client.token")
+        ca_path = os.path.join(STATE_DIR, "server.crt")
+        if not os.path.isfile(token_path) or not os.path.isfile(ca_path):
+            messagebox.showerror(
+                "Secure setup required",
+                "Before installing a printer, copy server.token as client.token and server.crt "
+                "from the print server into C:\\ProgramData\\PrintTunnel on this client. "
+                "Protect these files; the token authorizes printing."
+            )
+            return
+        digest = hashlib.sha256(f"{server['server_id']}:{printer['port']}".encode("utf-8")).digest()
+        local_port = 10000 + (int.from_bytes(digest[:4], "big") % 40000)
         config = {
-            "ip": server["ip"],
-            "port": printer["port"],
-            "driver": printer["driver"],
+            "server_ip": server["ip"],
+            "remote_port": printer["port"],
+            "local_port": local_port,
+            "ca_file": ca_path,
             "queue_name": queue_name[:200],
-            "port_name": port_name
+            "server_id": server["server_id"]
         }
+        config_path = os.path.join(CONFIG_DIR, f"{server['server_id']}_{printer['port']}.json")
+        with open(config_path, "w", encoding="utf-8") as config_stream:
+            json.dump(config, config_stream, ensure_ascii=False, indent=2)
         config_b64 = base64.b64encode(json.dumps(config, ensure_ascii=False).encode("utf-8")).decode("ascii")
         script = r"""
 $ErrorActionPreference = 'Stop'
@@ -143,7 +168,7 @@ if (-not $driver) {
 }
 $port = Get-PrinterPort -Name $cfg.port_name -ErrorAction SilentlyContinue
 if (-not $port) {
-    Add-PrinterPort -Name $cfg.port_name -PrinterHostAddress $cfg.ip -PortNumber ([int]$cfg.port)
+    Add-PrinterPort -Name $cfg.port_name -PrinterHostAddress "127.0.0.1" -PortNumber ([int]$cfg.local_port)
 }
 $existing = Get-Printer -Name $cfg.queue_name -ErrorAction SilentlyContinue
 if ($existing) {
@@ -153,6 +178,15 @@ if ($existing) {
 }
 Write-Output "SUCCESS: $($cfg.queue_name)"
 """
+        config["port_name"] = port_name
+        config["driver"] = printer["driver"]
+        with open(config_path, "w", encoding="utf-8") as config_stream:
+            json.dump(config, config_stream, ensure_ascii=False, indent=2)
+        install_config = {
+            "driver": printer["driver"], "queue_name": queue_name[:200],
+            "port_name": port_name, "local_port": local_port
+        }
+        config_b64 = base64.b64encode(json.dumps(install_config).encode("utf-8")).decode("ascii")
         script = script.replace("CONFIG_B64", config_b64)
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
         try:
@@ -164,9 +198,16 @@ Write-Output "SUCCESS: $($cfg.queue_name)"
             )
             if result <= 32:
                 raise OSError(f"Windows elevation failed (code {result})")
+            pythonw = shutil.which("pythonw.exe")
+            if not pythonw:
+                candidate = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+                pythonw = candidate if os.path.isfile(candidate) else sys.executable
+            proxy_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "print_tunnel_client_proxy.py")
+            subprocess.Popen([pythonw, proxy_script], cwd=os.path.dirname(proxy_script), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             messagebox.showinfo(
                 "Print Tunnel",
-                "Windows administrator approval was requested. The printer will be added if its driver is already installed on this client."
+                "The secure local print bridge was started and Windows administrator approval was requested. "
+                "The selected printer routes through the encrypted bridge."
             )
         except Exception as exc:
             messagebox.showerror("Installation error", str(exc))
