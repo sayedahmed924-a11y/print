@@ -127,3 +127,12 @@ The client trusts the exact copied self-signed certificate as its TLS trust anch
 - To disable automatic installation, create an empty `auto_install.disabled` file inside `C:\ProgramData\PrintTunnel\`. Remove it to re-enable deployment.
 - Legacy setups using one shared `client.token` are not automatically migrated. Provision each server into its own folder before using automatic installation.
 - Deployment is attempted once per server/printer during a client process lifetime. After fixing missing credentials, driver or permissions, restart the client to retry.
+
+
+## Live printer and server health monitoring
+
+- The client expires a server from its online list after six seconds without a discovery beacon and displays an offline notice. When the same trusted server ID is rediscovered, it is reported as reconnected and its latest IP/hostname endpoint is atomically written to the existing per-server/per-printer bridge configuration.
+- The local RAW bridge reloads that endpoint before sending each queued job. TLS certificate validation and the per-server HMAC token remain mandatory after an IP change; discovery alone never grants trust.
+- The local TCP listener automatically retries binding/listening after an interruption. Durable jobs remain on disk and the sender retries network failures without creating a new job ID.
+- The server refreshes Windows printer status and queue counts every ten seconds, publishes its current printer list every 1.5 seconds, and logs status transitions. A disappeared printer is removed from discovery; an offline Windows queue remains visible with its reported status.
+- This monitoring is best-effort and LAN broadcast discovery is limited to networks that pass UDP broadcast traffic. Firewalls, VLAN boundaries, sleep settings, Windows spooler state and printer drivers can still affect reachability.
