@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """Print Tunnel V2.2 - SQLite job dashboard and cautious recovery."""
-import ctypes, glob, json, os, queue, socket, sqlite3, subprocess, threading, time, uuid, zlib
+import ctypes, glob, json, os, queue, socket, sqlite3, subprocess, threading, time, uuid, zlib, sys
 import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
 from ctypes import wintypes
+from PrintTunnel_Tray import TrayController
 
 UDP_PORT, HEALTH_PORT, TCP_BASE, MAX_PRINTERS = 9102, 9199, 9200, 100
 CHUNK, MAX_JOB = 65536, 512 * 1024 * 1024
@@ -132,8 +133,10 @@ class App:
         self.root,self.stop=root,threading.Event()
         self.logs=queue.Queue(); self.clients={}; self.clients_lock=threading.RLock(); os.makedirs(CACHE,exist_ok=True)
         self.store=JobStore()
-        root.title("Print Tunnel V2.2 - Server Dashboard"); root.geometry("1120x680")
-        root.protocol("WM_DELETE_WINDOW",self.close)
+        root.title("Print Tunnel - Server"); root.geometry("760x420")
+        root.protocol("WM_DELETE_WINDOW",self.hide_window)
+        self.tray=TrayController(__file__,"Print Tunnel Server",self.tray_status,self.show_window,self.close)
+        root.withdraw()
         tk.Label(root,text="Print Tunnel V2.2 | Print Jobs Dashboard",font=("Arial",15,"bold")).pack(pady=8)
         top=ttk.Frame(root); top.pack(fill="x",padx=10)
         self.summary=ttk.Label(top,text="Loading jobs..."); self.summary.pack(side="left")
@@ -156,20 +159,49 @@ class App:
         self.details=tk.Text(root,height=4,wrap="word"); self.details.pack(fill="x",padx=10,pady=(2,8))
         self.table.bind("<<TreeviewSelect>>",self.show_details)
         ttk.Label(root,text="Tip: 'Uncertain' means the server stopped during submission. Check the printer before retrying to avoid duplicates.").pack(anchor="w",padx=12,pady=(0,8))
-        self.printers=installed_printers(); self.routes={}
-        used=set()
-        for name in self.printers:
-            slot=zlib.crc32(name.encode("utf-8"))%MAX_PRINTERS
-            while slot in used: slot=(slot+1)%MAX_PRINTERS
-            used.add(slot); port=TCP_BASE+slot; self.routes[port]=name
-            threading.Thread(target=self.listen,args=(name,port),daemon=True).start()
-            threading.Thread(target=self.worker,args=(name,port),daemon=True).start()
-            self.log("Route %s -> TCP %d"%(name,port))
+        self.printers=[]; self.routes={}; self.used_slots=set()
+        self.sync_printers(force=True)
+        root.after(5000,self.periodic_printer_scan)
         if not self.printers: self.log("No installed printers detected.")
         threading.Thread(target=self.beacon,daemon=True).start()
         threading.Thread(target=self.health_listener,daemon=True).start()
         root.after(150,self.flush_logs); self.refresh(); root.after(1000,self.refresh_clients)
         self.log("V2.2 dashboard started. V1 files remain unchanged.")
+
+    def tray_status(self):
+        with self.clients_lock:
+            return "Server running | %d client(s) | %d printer(s)"%(len(self.clients),len(self.printers))
+
+    def show_window(self):
+        self.root.after(0,self.root.deiconify)
+
+    def hide_window(self):
+        self.root.withdraw()
+
+    def sync_printers(self,force=False):
+        current=installed_printers()
+        if current==self.printers and not force: return
+        added=[n for n in current if n not in self.printers]
+        removed=[n for n in self.printers if n not in current]
+        self.printers=current
+        for name in added:
+            slot=zlib.crc32(name.encode("utf-8"))%MAX_PRINTERS
+            while slot in self.used_slots: slot=(slot+1)%MAX_PRINTERS
+            self.used_slots.add(slot); port=TCP_BASE+slot; self.routes[port]=name
+            threading.Thread(target=self.listen,args=(name,port),daemon=True).start()
+            threading.Thread(target=self.worker,args=(name,port),daemon=True).start()
+            self.log("Printer detected: %s -> TCP %d"%(name,port))
+        for name in removed:
+            for port,route in list(self.routes.items()):
+                if route==name: self.routes.pop(port,None)
+            self.log("Printer removed: %s"%name)
+        if not current: self.log("No installed printers detected.")
+
+    def periodic_printer_scan(self):
+        if self.stop.is_set(): return
+        try: self.sync_printers()
+        except Exception as exc: self.log("Printer scan failed: %s"%exc)
+        self.root.after(5000,self.periodic_printer_scan)
 
     def log(self,msg): self.logs.put("[%s] %s"%(time.strftime("%H:%M:%S"),msg))
 
@@ -396,6 +428,10 @@ class App:
 
     def close(self):
         self.stop.set()
+        try: self.tray.stop()
+        except Exception: pass
+        try: self.store.close()
+        except Exception: pass
         self.root.destroy()
 
 if __name__=="__main__":
