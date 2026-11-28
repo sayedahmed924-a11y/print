@@ -55,3 +55,23 @@ All computers must be on the same broadcast domain/VLAN for UDP broadcast discov
 - The server does not purge the Windows print queue and does not force the computer's power/network adapter settings.
 - A received job is retained in the server cache if Windows rejects the print submission; review the server log before manually retrying to avoid duplicate output.
 - This is an initial multi-server/multi-client transport implementation; validate with the exact printer models and Windows driver packages before production deployment.
+
+
+## Automatic startup on Windows sign-in
+
+From PowerShell in the project folder, create a shortcut for the current Windows user:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install_startup.ps1 -Role server
+```
+
+Use `-Role client` on client computers. To remove automatic startup, delete the corresponding **Print Tunnel server/client** shortcut from the current user's Startup folder (`shell:startup`). This starts the app at user sign-in; it is not a Windows service and does not run before login.
+
+## Automatic printer refresh and recovery
+
+- The server rescans installed Windows printers every 30 seconds and advertises current Windows-reported status and queue count.
+- Newly detected printers receive their own listener and print queue without restarting the server.
+- Complete cached RAW jobs are requeued after an unexpected server restart.
+- The client expires servers that stop sending heartbeats and displays the status/queue fields reported by Windows.
+
+Windows status values are driver/spooler reports. They do not guarantee accurate toner/ink levels or identify every physical fault; those details require a model-specific vendor interface.
