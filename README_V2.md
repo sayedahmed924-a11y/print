@@ -1,6 +1,6 @@
-# Print Tunnel V2.1
+# Print Tunnel V2.2
 
-V2.1 reliability update on a separate development branch. Original V1 files remain unchanged.
+V2.2 reliability and operations update on a separate development branch. Original V1 files remain unchanged.
 
 ## Improvements
 - A deterministic TCP port (9200-9299) is assigned from the printer name, keeping routes stable when Windows changes printer enumeration order.
@@ -9,7 +9,10 @@ V2.1 reliability update on a separate development branch. Original V1 files rema
 - Per-printer workers automatically scan the cache after startup and retry failed submissions every 15 seconds.
 - Explicit ctypes signatures protect Windows spooler handles and pointers on 64-bit systems.
 - Incoming jobs are limited to 512 MB with a 90-second socket inactivity timeout.
-- UI log updates are performed on the Tkinter main thread.
+- UI updates are marshalled through the Tkinter event loop.
+- SQLite job history records client IP, reverse-resolved device name, printer, byte count, status, attempts, and last error.
+- The dashboard supports manual retry and cancellation of jobs that have not entered the spooler.
+- Jobs found in `printing` state after an unexpected server restart are marked `uncertain`, not automatically replayed, to reduce duplicate prints.
 
 ## Requirements and cautions
 - Windows 7 or later and Python 3.8+.
@@ -20,6 +23,14 @@ V2.1 reliability update on a separate development branch. Original V1 files rema
 
 ## Firewall setup
 Run `Setup-PrintTunnel-Firewall.ps1` as Administrator on the server. It opens UDP 9102 and TCP 9200-9299 only for the Private firewall profile. Run `Remove-PrintTunnel-Firewall.ps1` to remove these rules. Set the LAN network profile to Private before setup.
+
+## Dashboard and job safety
+The server dashboard lists received jobs and their status. `done` means Windows accepted the data into its spooler; it does not prove that paper physically printed. `uncertain` means the server stopped during submission. Check the physical printer and Windows queue before choosing Retry. Manual retry can produce a duplicate if the printer had already accepted the job.
+
+The job database is `PrintTunnelJobs.sqlite3`; do not delete it or the `PrintTunnelCache` folder while jobs need recovery. Cancel removes only the saved cache copy; it cannot retract a job already accepted by Windows.
+
+## Automatic startup
+Run `Install-PrintTunnel-Autostart.bat` as Administrator to create a Task Scheduler logon task for the current Windows user. It requires `pythonw.exe` on PATH and starts the dashboard at that user's interactive logon. Run `Remove-PrintTunnel-Autostart.bat` to remove the task. `Start-PrintTunnel-Server.bat` launches the server manually.
 
 ## Run
 1. Run PrintServer_V2.py on the server.
