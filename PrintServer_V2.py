@@ -168,7 +168,7 @@ class App:
         if not self.printers: self.log("No installed printers detected.")
         threading.Thread(target=self.beacon,daemon=True).start()
         threading.Thread(target=self.health_listener,daemon=True).start()
-        root.after(150,self.flush_logs); self.refresh()
+        root.after(150,self.flush_logs); self.refresh(); root.after(1000,self.refresh_clients)
         self.log("V2.2 dashboard started. V1 files remain unchanged.")
 
     def log(self,msg): self.logs.put("[%s] %s"%(time.strftime("%H:%M:%S"),msg))
@@ -202,6 +202,18 @@ class App:
                 del self.clients[ip]
                 continue
             self.client_table.insert("","end",values=(ip,info["device"],time.strftime("%H:%M:%S",time.localtime(info["last_seen"]))))
+
+    def refresh_clients(self):
+        if self.stop.is_set(): return
+        now=time.time()
+        for ip,info in list(self.clients.items()):
+            if now-info["last_seen"]>6:
+                del self.clients[ip]
+        for item in self.client_table.get_children(): self.client_table.delete(item)
+        for ip,info in self.clients.items():
+            self.client_table.insert("","end",values=(ip,info["device"],time.strftime("%H:%M:%S",time.localtime(info["last_seen"]))))
+        self.summary.configure(text=self.summary.cget("text").split(" | Connected clients:")[0]+" | Connected clients: %d"%len(self.clients))
+        self.root.after(1000,self.refresh_clients)
 
     def show_details(self,event=None):
         sel=self.table.selection()
