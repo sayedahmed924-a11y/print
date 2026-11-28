@@ -29,6 +29,7 @@ TOKEN_PATH = os.path.join(STATE_DIR, "server.token")
 DATABASE_PATH = os.path.join(STATE_DIR, "jobs.sqlite3")
 MAX_JOB_BYTES = 1024 * 1024 * 1024
 BEACON_INTERVAL = 1.5
+PRINTER_REFRESH_INTERVAL = 10.0
 
 if platform.system() != "Windows":
     raise SystemExit("Print Tunnel Server is supported on Windows only.")
@@ -137,6 +138,7 @@ class PrintServerApp:
         self.listeners = {}
         self.refresh_lock = threading.Lock()
         self.refresh_in_progress = False
+        self.printer_snapshot = {}
         self.spooler = PrintSpooler()
         self.token = ensure_token(TOKEN_PATH)
         self.ledger = JobLedger(DATABASE_PATH)
@@ -157,7 +159,7 @@ class PrintServerApp:
         threading.Thread(target=self.ui_event_loop, daemon=True).start()
         self.root.after(1000, self.drain_events)
         self.root.after(2500, self.setup_tray)
-        self.root.after(30000, self.schedule_printer_refresh)
+        self.root.after(int(PRINTER_REFRESH_INTERVAL * 1000), self.schedule_printer_refresh)
 
     def create_tls_context(self):
         cert_path = os.path.join(STATE_DIR, "server.crt")
@@ -214,7 +216,7 @@ class PrintServerApp:
             self.refresh_in_progress = True
             threading.Thread(target=self.refresh_printers, daemon=True).start()
         if not self.stop_event.is_set() and self.root.winfo_exists():
-            self.root.after(30000, self.schedule_printer_refresh)
+            self.root.after(int(PRINTER_REFRESH_INTERVAL * 1000), self.schedule_printer_refresh)
 
     def refresh_printers(self):
         if not self.refresh_lock.acquire(blocking=False):
@@ -232,11 +234,23 @@ class PrintServerApp:
                 else:
                     port = stable_port(name, used)
                     self.printer_ports[name] = port
-                status = "Offline" if item.get("WorkOffline") else str(item.get("PrinterStatus", "Unknown"))
+                status_code = item.get("PrinterStatus")
+                status_map = {
+                    1: "Other", 2: "Unknown", 3: "Idle", 4: "Printing",
+                    5: "Warmup", 6: "Stopped", 7: "Offline"
+                }
+                status = "Offline" if item.get("WorkOffline") else status_map.get(
+                    status_code, str(status_code or "Unknown")
+                )
                 entry = {
                     "name": name, "driver": item["DriverName"], "port": port,
                     "status": status, "jobs": int(item.get("JobCount") or 0)
                 }
+                previous = self.printer_snapshot.get(name)
+                if previous and (previous["status"] != status or previous["jobs"] != entry["jobs"]):
+                    self.log(f"Printer [{name}] changed: {previous['status']} -> {status}; queued jobs: {entry['jobs']}.")
+                elif not previous:
+                    self.log(f"Printer [{name}] became available to Print Tunnel ({status}).")
                 current.append(entry)
                 if port not in self.queues:
                     self.queues[port] = queue.Queue()
@@ -248,6 +262,7 @@ class PrintServerApp:
                     threading.Thread(target=self.print_worker, args=(entry,), daemon=True).start()
                     threading.Thread(target=self.tcp_listener, args=(entry,), daemon=True).start()
             self.printers = current
+            self.printer_snapshot = {p["name"]: dict(p) for p in current}
             self.events.put(("printers", None))
             self.log(f"Detected {len(self.printers)} installed printer(s).")
             self.open_firewall()
