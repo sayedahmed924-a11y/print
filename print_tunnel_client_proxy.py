@@ -19,8 +19,9 @@ TOKEN_PATH = os.path.join(ROOT, "client.token")
 MAX_JOB_BYTES = 1024 * 1024 * 1024
 
 
-def load_token():
-    with open(TOKEN_PATH, "r", encoding="utf-8") as stream:
+def load_token(config):
+    token_path = config.get("token_file") or TOKEN_PATH
+    with open(token_path, "r", encoding="utf-8") as stream:
         token = stream.read().strip()
     if len(token) < 32:
         raise RuntimeError("Copy the server.token from the print server to client.token first.")
@@ -32,15 +33,16 @@ class ClientBridge:
         self.config = config
         self.jobs = queue.Queue()
         os.makedirs(SPOOL_DIR, exist_ok=True)
-        self.token = load_token()
+        self.token = load_token(config)
+        self.spool_dir = os.path.join(SPOOL_DIR, str(config.get("server_id", "legacy")), str(config["remote_port"]))
+        os.makedirs(self.spool_dir, exist_ok=True)
         self.context = ssl.create_default_context(cafile=config["ca_file"])
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.context.check_hostname = False
         self.worker = threading.Thread(target=self.send_worker, daemon=True)
         self.worker.start()
         for name in os.listdir(SPOOL_DIR):
             if name.endswith(".job") and os.path.isfile(os.path.join(SPOOL_DIR, name + ".json")):
-                self.jobs.put(os.path.join(SPOOL_DIR, name))
+                self.jobs.put(os.path.join(self.spool_dir, name))
             elif name.endswith(".job"):
                 # An interrupted capture has no complete metadata and is not safe to send.
                 print(f"Skipped incomplete local spool file: {name}")
@@ -57,7 +59,7 @@ class ClientBridge:
 
     def capture(self, conn):
         job_id = str(uuid.uuid4())
-        path = os.path.join(SPOOL_DIR, job_id + ".job")
+        path = os.path.join(self.spool_dir, job_id + ".job")
         total = 0
         digest = hashlib.sha256()
         try:
@@ -117,7 +119,7 @@ class ClientBridge:
         )
         with raw:
             raw.settimeout(120)
-            with self.context.wrap_socket(raw, server_hostname=self.config["server_ip"]) as secure:
+            with self.context.wrap_socket(raw, server_hostname=self.config.get("server_hostname") or self.config["server_ip"]) as secure:
                 with open(path, "rb") as stream:
                     send_frame(secure, header, stream, meta["length"])
                 ack = receive_ack(secure)
