@@ -163,10 +163,44 @@ class PrintServerApp:
         cert_path = os.path.join(STATE_DIR, "server.crt")
         key_path = os.path.join(STATE_DIR, "server.key")
         if not (os.path.isfile(cert_path) and os.path.isfile(key_path)):
-            raise RuntimeError(
-                "TLS certificate is missing. Create server.crt and server.key in "
-                + STATE_DIR + " before starting the secure server."
-            )
+            try:
+                from cryptography import x509
+                from cryptography.x509.oid import NameOID
+                from cryptography.hazmat.primitives import hashes, serialization
+                from cryptography.hazmat.primitives.asymmetric import rsa
+                from datetime import datetime, timedelta, timezone
+                from ipaddress import ip_address
+                private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+                subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, self.hostname)])
+                sans = [x509.DNSName(self.hostname)]
+                try:
+                    sans.append(x509.IPAddress(ip_address(socket.gethostbyname(self.hostname))))
+                except Exception:
+                    pass
+                now = datetime.now(timezone.utc)
+                certificate = (
+                    x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                    .public_key(private_key.public_key()).serial_number(x509.random_serial_number())
+                    .not_valid_before(now - timedelta(minutes=5))
+                    .not_valid_after(now + timedelta(days=825))
+                    .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+                    .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+                    .sign(private_key, hashes.SHA256())
+                )
+                with open(key_path, "wb") as stream:
+                    stream.write(private_key.private_bytes(
+                        serialization.Encoding.PEM,
+                        serialization.PrivateFormat.TraditionalOpenSSL,
+                        serialization.NoEncryption()
+                    ))
+                with open(cert_path, "wb") as stream:
+                    stream.write(certificate.public_bytes(serialization.Encoding.PEM))
+                try:
+                    os.chmod(key_path, 0o600)
+                except OSError:
+                    pass
+            except Exception as exc:
+                raise RuntimeError("Could not create TLS certificate. Install cryptography from requirements.txt: " + str(exc))
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile=cert_path, keyfile=key_path)
