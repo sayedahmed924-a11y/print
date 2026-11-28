@@ -41,6 +41,7 @@ def build_config(server, printer, state_dir):
     return {
         "server_id": server_id,
         "server_ip": str(server["ip"]),
+        "server_hostname": str(server.get("hostname") or server["ip"]),
         "remote_port": port,
         "local_port": local_port,
         "ca_file": ca_file,
