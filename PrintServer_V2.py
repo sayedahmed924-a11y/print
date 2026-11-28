@@ -2,6 +2,7 @@
 """Print Tunnel V2.1 server with durable per-printer queue and retry."""
 import ctypes, glob, os, queue, socket, subprocess, threading, time, uuid, json
 import tkinter as tk
+import zlib
 from tkinter import scrolledtext
 from ctypes import wintypes
 
@@ -76,8 +77,12 @@ class App:
         tk.Label(root,text="Print Tunnel V2.1 | LAN Server",font=("Arial",14,"bold")).pack(pady=8)
         self.view=scrolledtext.ScrolledText(root,state="disabled"); self.view.pack(fill="both",expand=True,padx=12,pady=12)
         self.printers=installed_printers(); self.routes={}
-        for i,name in enumerate(self.printers):
-            port=TCP_BASE+i; self.routes[port]=name
+        used=set()
+        for name in self.printers:
+            slot=zlib.crc32(name.encode("utf-8")) % MAX_PRINTERS
+            while slot in used: slot=(slot+1) % MAX_PRINTERS
+            used.add(slot)
+            port=TCP_BASE+slot; self.routes[port]=name
             threading.Thread(target=self.listen,args=(name,port),daemon=True).start()
             threading.Thread(target=self.retry,args=(name,port),daemon=True).start()
             self.log("Route %s -> TCP %d"%(name,port))
@@ -89,7 +94,7 @@ class App:
 
     def flush(self):
         while not self.logs.empty():
-            self.view.configure(state="normal"); self.view.insert("end",self.logs.get_nowait()+"\\n")
+            self.view.configure(state="normal"); self.view.insert("end",self.logs.get_nowait()+"\n")
             self.view.see("end"); self.view.configure(state="disabled")
         if not self.stop.is_set(): self.root.after(150,self.flush)
 
