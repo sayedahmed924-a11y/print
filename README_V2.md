@@ -1,6 +1,6 @@
-# Print Tunnel V2.2
+# Print Tunnel V3
 
-V2.2 reliability and operations update on a separate development branch. Original V1 files remain unchanged.
+V3 automatic live LAN discovery and reconnect update on a separate development branch. Original V1 files remain unchanged.
 
 ## Improvements
 - A deterministic TCP port (9200-9299) is assigned from the printer name, keeping routes stable when Windows changes printer enumeration order.
@@ -18,7 +18,7 @@ V2.2 reliability and operations update on a separate development branch. Origina
 - Windows 7 or later and Python 3.8+.
 - Install the correct manufacturer driver on each client. The client driver must produce data compatible with the physical printer on the server.
 - Run with permissions needed to manage printer queues.
-- Allow UDP 9102 and TCP 9200-9299 through the server firewall.
+- Allow UDP 9102 and TCP 9199 and 9200-9299 through the server firewall.
 - Use only on a trusted LAN: this stage does not encrypt traffic or authenticate clients.
 
 ## Firewall setup
@@ -41,3 +41,6 @@ Run `Install-PrintTunnel-Autostart.bat` as Administrator to create a Task Schedu
 Completed pending jobs are stored in PrintTunnelCache as p<port>_<id>.raw. They are retried automatically while the server runs and after restart. Do not delete these files until resolved.
 
 Windows spooler acceptance does not guarantee physical output. Verify driver and printer-language compatibility on actual devices.
+
+## Automatic live connection (V3)
+The server broadcasts a V3 beacon every second on UDP 9102. Each client replies with HELLO every two seconds. The server records the client's IP/device and returns ACK. The client additionally connects to TCP 9199 and requires a PONG response before showing CONNECTED. If either the heartbeat expires or TCP health check fails, the client shows DISCONNECTED and continues discovery/reconnection in the background. The server dashboard lists connected clients and removes entries after six seconds without heartbeat. Allow inbound UDP 9102 and TCP 9199, 9200-9299 on the server firewall. Existing client printer queues still need to be installed once; subsequent server discovery and reconnection are automatic.
