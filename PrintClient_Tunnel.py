@@ -24,6 +24,7 @@ class PrintClientApp:
         self.root.geometry("720x500")
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
         self.servers = {}
+        self.servers_lock = threading.Lock()
         self.rows = []
         self.events = queue.Queue()
         self.stop_event = threading.Event()
@@ -70,13 +71,14 @@ class PrintClientApp:
                     if isinstance(p, dict) and p.get("name") and isinstance(p.get("port"), int)
                     and 9200 <= p["port"] <= 9299 and p.get("driver")
                 ]
-                self.servers[server_id] = {
-                    "server_id": server_id,
-                    "hostname": str(payload.get("hostname", address[0])),
-                    "ip": address[0],
-                    "printers": clean_printers,
-                    "last_seen": time.time()
-                }
+                with self.servers_lock:
+                    self.servers[server_id] = {
+                        "server_id": server_id,
+                        "hostname": str(payload.get("hostname", address[0])),
+                        "ip": address[0],
+                        "printers": clean_printers,
+                        "last_seen": time.time()
+                    }
                 self.events.put(("changed", None))
             except socket.timeout:
                 continue
@@ -86,9 +88,11 @@ class PrintClientApp:
 
     def refresh_ui(self):
         now = time.time()
-        expired = [key for key, value in self.servers.items() if now - value["last_seen"] > SERVER_TIMEOUT]
-        for key in expired:
-            del self.servers[key]
+        with self.servers_lock:
+            expired = [key for key, value in self.servers.items() if now - value["last_seen"] > SERVER_TIMEOUT]
+            for key in expired:
+                del self.servers[key]
+            server_snapshot = list(self.servers.values())
         try:
             while True:
                 kind, value = self.events.get_nowait()
@@ -99,12 +103,12 @@ class PrintClientApp:
 
         self.rows = []
         self.listbox.delete(0, tk.END)
-        for server in sorted(self.servers.values(), key=lambda s: (s["hostname"].casefold(), s["ip"])):
+        for server in sorted(server_snapshot, key=lambda s: (s["hostname"].casefold(), s["ip"])):
             for printer in server["printers"]:
-                label = f"{server['hostname']} ({server['ip']})  |  {printer['name']}  |  TCP {printer['port']}"
+                label = f"{server['hostname']} ({server['ip']})  |  {printer['name']}  |  {printer.get('status', 'Unknown')}  |  Jobs: {printer.get('jobs', '?')}  |  TCP {printer['port']}"
                 self.rows.append((server, printer))
                 self.listbox.insert(tk.END, label)
-        server_count = len(self.servers)
+        server_count = len(server_snapshot)
         printer_count = len(self.rows)
         self.status.configure(
             text=f"Connected to {server_count} server(s) | {printer_count} printer(s) discovered",
