@@ -332,7 +332,7 @@ class App:
                         with self.clients_lock:
                             self.clients[addr[0]]={"device":device,"last_seen":time.time()}
                         response={"type":"ACK","protocol":3,"server":local_ip(),
-                                  "printers":[{"name":n,"port":p} for p,n in self.routes.items()]}
+                                  "printers":[{"name":n,"port":p,"driver":self.printer_drivers.get(n,"")} for p,n in self.routes.items()]}
                         sock.sendto(json.dumps(response).encode("utf-8"),addr)
                         self.logs.put("__CLIENTS__")
                 except socket.timeout:
