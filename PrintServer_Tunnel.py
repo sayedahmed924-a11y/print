@@ -15,6 +15,10 @@ import threading
 import time
 import tkinter as tk
 import uuid
+import ssl
+from print_tunnel_protocol import JobLedger, ensure_token, receive_job, send_ack
+from print_tunnel_identity import ensure_server_id, PrinterIdentityStore
+from print_tunnel_auth import ClientAuthStore
 from ctypes import wintypes
 from tkinter import scrolledtext
 
@@ -22,8 +26,12 @@ DISCOVERY_PORT = 9102
 FIRST_PRINTER_PORT = 9200
 PORT_COUNT = 100
 CACHE_DIR = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "PrintTunnel", "jobs")
+STATE_DIR = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "PrintTunnel")
+TOKEN_PATH = os.path.join(STATE_DIR, "server.token")
+DATABASE_PATH = os.path.join(STATE_DIR, "jobs.sqlite3")
 MAX_JOB_BYTES = 1024 * 1024 * 1024
 BEACON_INTERVAL = 1.5
+PRINTER_REFRESH_INTERVAL = 10.0
 
 if platform.system() != "Windows":
     raise SystemExit("Print Tunnel Server is supported on Windows only.")
@@ -123,7 +131,10 @@ class PrintServerApp:
         self.root.geometry("650x500")
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
         self.hostname = socket.gethostname()
-        self.server_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.hostname}-{uuid.getnode()}"))
+        legacy_server_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.hostname}-{uuid.getnode()}"))
+        self.server_id = ensure_server_id(STATE_DIR, legacy_server_id)
+        self.identity_store = PrinterIdentityStore(os.path.join(STATE_DIR, "identities.sqlite3"))
+        self.auth_store = ClientAuthStore(os.path.join(STATE_DIR, "clients.sqlite3"))
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.printers = []
@@ -132,7 +143,13 @@ class PrintServerApp:
         self.listeners = {}
         self.refresh_lock = threading.Lock()
         self.refresh_in_progress = False
+        self.printer_snapshot = {}
+        self.firewall_configured = False
         self.spooler = PrintSpooler()
+        self.token = ensure_token(TOKEN_PATH)
+        self.ledger = JobLedger(DATABASE_PATH)
+        self.ledger.mark_interrupted()
+        self.ssl_context = self.create_tls_context()
 
         tk.Label(root, text="Print Tunnel Server", font=("Arial", 16, "bold")).pack(pady=8)
         self.status = tk.Label(root, text="Starting printer discovery...", bg="#ffc107", pady=8)
@@ -148,7 +165,56 @@ class PrintServerApp:
         threading.Thread(target=self.ui_event_loop, daemon=True).start()
         self.root.after(1000, self.drain_events)
         self.root.after(2500, self.setup_tray)
-        self.root.after(30000, self.schedule_printer_refresh)
+        self.root.after(int(PRINTER_REFRESH_INTERVAL * 1000), self.schedule_printer_refresh)
+
+    def create_tls_context(self):
+        cert_path = os.path.join(STATE_DIR, "server.crt")
+        key_path = os.path.join(STATE_DIR, "server.key")
+        if not (os.path.isfile(cert_path) and os.path.isfile(key_path)):
+            try:
+                from cryptography import x509
+                from cryptography.x509.oid import NameOID
+                from cryptography.hazmat.primitives import hashes, serialization
+                from cryptography.hazmat.primitives.asymmetric import rsa
+                from datetime import datetime, timedelta, timezone
+                from ipaddress import ip_address
+                private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+                subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, self.hostname)])
+                sans = [x509.DNSName(self.hostname)]
+                try:
+                    sans.append(x509.IPAddress(ip_address(socket.gethostbyname(self.hostname))))
+                except Exception:
+                    pass
+                now = datetime.now(timezone.utc)
+                certificate = (
+                    x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                    .public_key(private_key.public_key()).serial_number(x509.random_serial_number())
+                    .not_valid_before(now - timedelta(minutes=5))
+                    .not_valid_after(now + timedelta(days=825))
+                    .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+                    .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+                    .sign(private_key, hashes.SHA256())
+                )
+                with open(key_path, "wb") as stream:
+                    stream.write(private_key.private_bytes(
+                        serialization.Encoding.PEM,
+                        serialization.PrivateFormat.TraditionalOpenSSL,
+                        serialization.NoEncryption()
+                    ))
+                with open(cert_path, "wb") as stream:
+                    stream.write(certificate.public_bytes(serialization.Encoding.PEM))
+                try:
+                    os.chmod(key_path, 0o600)
+                except OSError:
+                    pass
+            except Exception as exc:
+                raise RuntimeError("Could not create TLS certificate. Install cryptography from requirements.txt: " + str(exc))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(certfile=cert_path, keyfile=key_path)
+        context.load_verify_locations(cafile=cert_path)
+        context.verify_mode = ssl.CERT_REQUIRED
+        return context
 
     def log(self, message):
         self.events.put(("log", f"[{time.strftime('%H:%M:%S')}] {message}"))
@@ -158,7 +224,7 @@ class PrintServerApp:
             self.refresh_in_progress = True
             threading.Thread(target=self.refresh_printers, daemon=True).start()
         if not self.stop_event.is_set() and self.root.winfo_exists():
-            self.root.after(30000, self.schedule_printer_refresh)
+            self.root.after(int(PRINTER_REFRESH_INTERVAL * 1000), self.schedule_printer_refresh)
 
     def refresh_printers(self):
         if not self.refresh_lock.acquire(blocking=False):
@@ -176,25 +242,49 @@ class PrintServerApp:
                 else:
                     port = stable_port(name, used)
                     self.printer_ports[name] = port
-                status = "Offline" if item.get("WorkOffline") else str(item.get("PrinterStatus", "Unknown"))
+                status_code = item.get("PrinterStatus")
+                status_map = {
+                    0: "Normal", 1: "Paused", 2: "Error", 3: "Pending deletion",
+                    4: "Paper jam", 5: "Paper out", 6: "Manual feed",
+                    7: "Paper problem", 8: "Offline", 9: "I/O active",
+                    10: "Busy", 11: "Printing", 12: "Output bin full",
+                    13: "Not available", 14: "Waiting", 15: "Processing",
+                    16: "Initializing", 17: "Warming up", 18: "Toner low",
+                    19: "No toner", 20: "Page punt", 21: "User intervention",
+                    22: "Out of memory", 23: "Door open", 24: "Server unknown",
+                    25: "Power save"
+                }
+                status = "Offline" if item.get("WorkOffline") else status_map.get(
+                    status_code, str(status_code or "Unknown")
+                )
+                identity = self.identity_store.identify(name)
                 entry = {
-                    "name": name, "driver": item["DriverName"], "port": port,
+                    "name": name, "printer_id": identity["printer_id"],
+                    "identity_type": identity["identity_type"],
+                    "driver": item["DriverName"], "port": port,
                     "status": status, "jobs": int(item.get("JobCount") or 0)
                 }
+                previous = self.printer_snapshot.get(name)
+                if previous and (previous["status"] != status or previous["jobs"] != entry["jobs"]):
+                    self.log(f"Printer [{name}] changed: {previous['status']} -> {status}; queued jobs: {entry['jobs']}.")
+                elif not previous:
+                    self.log(f"Printer [{name}] became available to Print Tunnel ({status}).")
                 current.append(entry)
                 if port not in self.queues:
                     self.queues[port] = queue.Queue()
                     # Recover complete jobs left on disk after an unexpected shutdown.
                     prefix = f"{port}_"
-                    for cached_name in sorted(os.listdir(CACHE_DIR)):
-                        if cached_name.startswith(prefix) and cached_name.endswith(".raw"):
-                            self.queues[port].put(os.path.join(CACHE_DIR, cached_name))
+                    for job_id, job_port, _name, _path, _status in self.ledger.pending():
+                        if job_port == port:
+                            self.queues[port].put(job_id)
                     threading.Thread(target=self.print_worker, args=(entry,), daemon=True).start()
                     threading.Thread(target=self.tcp_listener, args=(entry,), daemon=True).start()
             self.printers = current
+            self.printer_snapshot = {p["name"]: dict(p) for p in current}
             self.events.put(("printers", None))
             self.log(f"Detected {len(self.printers)} installed printer(s).")
-            self.open_firewall()
+            if not self.firewall_configured:
+                self.firewall_configured = self.open_firewall()
         except Exception as exc:
             self.log(f"Printer detection failed: {exc}")
             self.events.put(("status", "Printer scan failed - check Windows Print Spooler"))
@@ -207,12 +297,13 @@ class PrintServerApp:
             'netsh advfirewall firewall add rule name="PrintTunnel Discovery" '
             'dir=in action=allow protocol=UDP localport=9102 profile=private'
         )
-        subprocess.run(command, shell=True, capture_output=True)
+        discovery = subprocess.run(command, shell=True, capture_output=True)
         command = (
             'netsh advfirewall firewall add rule name="PrintTunnel Printer Ports" '
             'dir=in action=allow protocol=TCP localport=9200-9299 profile=private'
         )
-        subprocess.run(command, shell=True, capture_output=True)
+        printer_ports = subprocess.run(command, shell=True, capture_output=True)
+        return discovery.returncode == 0 and printer_ports.returncode == 0
 
     def broadcast_loop(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -220,7 +311,8 @@ class PrintServerApp:
         while not self.stop_event.is_set():
             payload = {
                 "protocol": "print-tunnel",
-                "version": 2,
+                "version": 3,
+                "secure_transport": "TLS1.2+",
                 "server_id": self.server_id,
                 "hostname": self.hostname,
                 "printers": self.printers,
@@ -258,47 +350,48 @@ class PrintServerApp:
                     server.close()
 
     def receive_job(self, conn, address, printer):
-        path = os.path.join(CACHE_DIR, f"{printer['port']}_{time.time_ns()}.part")
-        total = 0
         try:
-            conn.settimeout(60)
-            with conn, open(path, "wb") as stream:
-                while True:
-                    data = conn.recv(65536)
-                    if not data:
-                        break
-                    total += len(data)
-                    if total > MAX_JOB_BYTES:
-                        raise ValueError("Print job exceeds 1 GB limit")
-                    stream.write(data)
-            if total == 0:
-                os.remove(path)
-                return
-            final_path = path[:-5] + ".raw"
-            os.replace(path, final_path)
-            self.queues[printer["port"]].put(final_path)
-            self.log(f"Received {total:,} bytes from {address[0]} for [{printer['name']}].")
+            with conn:
+                conn.settimeout(120)
+                with self.ssl_context.wrap_socket(conn, server_side=True) as secure:
+                    peer_certificate = secure.getpeercert(binary_form=True)
+                    result = receive_job(
+                        secure, self.token, self.ledger, CACHE_DIR, printer,
+                        self.auth_store, peer_certificate
+                    )
+                    if not result["duplicate"] and result["status"] == "RECEIVED":
+                        self.queues[printer["port"]].put(result["job_id"])
+                    send_ack(secure, result)
+                    self.log(
+                        f"Authenticated job {result['job_id']} from {address[0]}: "
+                        f"{result['status']} for [{printer['name']}]."
+                    )
         except Exception as exc:
-            self.log(f"Receive error for [{printer['name']}]: {exc}")
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-            except OSError:
-                pass
+            self.log(f"Secure receive failed for [{printer['name']}] from {address[0]}: {exc}")
 
     def print_worker(self, printer):
         work_queue = self.queues[printer["port"]]
         while not self.stop_event.is_set():
             try:
-                path = work_queue.get(timeout=1)
+                job_id = work_queue.get(timeout=1)
             except queue.Empty:
                 continue
             try:
+                rows = [row for row in self.ledger.pending() if row[0] == job_id]
+                if not rows:
+                    continue
+                _, _, _, path, _ = rows[0]
+                self.ledger.update(job_id, "PRINTING")
                 self.spooler.print_raw_file(printer["name"], path)
-                self.log(f"Submitted job to Windows spooler: [{printer['name']}].")
-                os.remove(path)
+                self.ledger.update(job_id, "SUBMITTED_TO_WINDOWS")
+                self.log(f"Job {job_id} submitted to Windows spooler for [{printer['name']}].")
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
             except Exception as exc:
-                self.log(f"Print failed for [{printer['name']}]: {exc}. Job retained in cache.")
+                self.ledger.update(job_id, "NEEDS_REVIEW", str(exc))
+                self.log(f"Job {job_id} needs review for [{printer['name']}]: {exc}")
             finally:
                 work_queue.task_done()
 
@@ -318,7 +411,7 @@ class PrintServerApp:
                 elif kind == "printers":
                     self.printer_list.delete(0, tk.END)
                     for p in self.printers:
-                        self.printer_list.insert(tk.END, f"{p['name']}  |  {p['status']}  |  Jobs: {p['jobs']}  |  TCP {p['port']}")
+                        self.printer_list.insert(tk.END, f"{p['name']}  |  Printer ID: {p['printer_id']}  |  {p['status']}  |  Jobs: {p['jobs']}  |  TCP {p['port']}")
                     self.status.configure(text=f"Broadcasting | {len(self.printers)} printer(s)", bg="#198754", fg="white")
                 elif kind == "status":
                     self.status.configure(text=value, bg="#dc3545", fg="white")

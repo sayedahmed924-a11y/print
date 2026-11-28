@@ -2,15 +2,19 @@
 
 Windows LAN printer sharing over a local network. Each USB printer remains attached to its own Windows server computer; multiple clients can discover and use printers from multiple servers.
 
-## Architecture (protocol v2)
+## Architecture (protocol v3 - secure bridge)
 
-- UDP 9102: automatic server discovery and heartbeat.
-- TCP 9200-9299: one RAW print endpoint per printer on each server.
+- UDP 9102: version 3 automatic server discovery and heartbeat.
+- TCP 9200-9299: one TLS-protected framed job endpoint per printer on each server.
+- The client installs a Windows printer port to 127.0.0.1; a local bridge captures the RAW stream, persists it, then forwards it using TLS.
 - Each server advertises its stable server ID, IP (from the UDP sender), printer name, installed Windows driver name, and dedicated TCP port.
-- The client lists printers from every live server and creates a Windows Standard TCP/IP port for the selected printer.
+- The client lists printers from every live server and creates a Windows Standard TCP/IP port on loopback for the selected printer; the local bridge forwards jobs securely.
 - A separate queue and worker per printer prevents one printer's jobs from being routed to another printer.
 - Each printer queue processes jobs sequentially; multiple clients can submit jobs concurrently.
-- Temporary job files are written first and renamed only after the full TCP stream is received.
+- Job frames include a UUID, printer target, byte length, SHA-256 digest and HMAC-SHA256 authentication.
+- The server stores each accepted job in SQLite (WAL + FULL synchronous) and acknowledges durable receipt only after the file is flushed and the ledger entry is committed.
+- Repeated submissions with the same UUID and digest are deduplicated; mismatched payloads are rejected.
+- The client keeps a local durable spool and retries failed network transfers using the same job UUID.
 
 ## Requirements
 
@@ -18,7 +22,7 @@ Windows LAN printer sharing over a local network. Each USB printer remains attac
 - Python 3.10 or newer.
 - The printer must already be installed and working on its server computer.
 - The same compatible Windows printer driver must also be installed on each client before adding that printer.
-- Install optional tray dependencies: `pip install -r requirements.txt`.
+- Install required TLS and optional tray dependencies: `python -m pip install -r requirements.txt`.
 
 ## Run
 
@@ -75,3 +79,112 @@ Use `-Role client` on client computers. To remove automatic startup, delete the 
 - The client expires servers that stop sending heartbeats and displays the status/queue fields reported by Windows.
 
 Windows status values are driver/spooler reports. They do not guarantee accurate toner/ink levels or identify every physical fault; those details require a model-specific vendor interface.
+
+
+## Secure transport setup (protocol v3)
+
+Install dependencies on both server and client computers:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+On first server startup, Print Tunnel generates a self-signed TLS certificate and a random 256-bit-class URL-safe authentication token under:
+
+`C:\ProgramData\PrintTunnel\server.crt`
+`C:\ProgramData\PrintTunnel\server.key`
+`C:\ProgramData\PrintTunnel\server.token`
+
+**Provision each client securely before installing a shared printer:**
+
+1. Transfer each server's `server.crt` and `server.token` to the client through a trusted offline method or authenticated administrative file share. Never send the token over an untrusted channel.
+2. On the client, create `C:\ProgramData\PrintTunnel\servers\<server_id>\` using the exact server ID shown by discovery.
+3. Save that server's certificate as `server.crt` and its token as `server.token` in that server-specific folder. Never reuse credentials between servers.
+4. Start the client. It automatically installs discovered printers only when credentials for that exact server are provisioned. Windows may request administrator approval.
+5. The bridge uses the matching server-specific certificate and token. Repeat independently for every server.
+
+The client trusts the exact copied self-signed certificate as its TLS trust anchor. Protect the server private key and token with Windows ACLs and administrator-only access. Rotate the token/certificate by provisioning the replacement securely to all clients and restarting the server and bridges.
+
+## Delivery semantics and limitations
+
+- A server ACK with status `RECEIVED` means the complete job was hash-verified and durably recorded in the server ledger. It does **not** mean paper has physically emerged.
+- If a connection fails before the ACK, the client retries the same UUID. The server deduplicates it if it was already committed.
+- If the server crashes while a job is in `PRINTING`, it is marked `NEEDS_REVIEW` and is not automatically replayed. Check the physical printer before manually retrying.
+- No software-only protocol can guarantee exactly-once physical printing across power loss at the printer/spooler boundary. This design avoids blind retries and exposes ambiguous jobs for review rather than risking duplicate pages.
+- TLS 1.2 or newer encrypts transport. HMAC-SHA256 authenticates jobs. The discovery beacon itself is not authenticated; clients must use only trusted LANs and securely provisioned certificates/tokens.
+- The local proxy is a background process and must remain running while printing. The startup installer adds a separate bridge shortcut for client computers.
+- Windows printer drivers must be installed locally on each client and must output a RAW-compatible printer language for this forwarding mode.
+- This version has not yet been validated against your physical printer models. Test a short page, a multi-page document, concurrent clients, cable/network loss and server restart before production use.
+
+
+## Automatic printer deployment (client update)
+
+- Automatic deployment is enabled by default. Each discovered printer is considered independently; installation proceeds only if that server's certificate and token exist under `C:\ProgramData\PrintTunnel\servers\<server_id>\`.
+- A UDP discovery beacon is only a locator, never proof of identity. The bridge validates the TLS certificate against that server's copied certificate and validates the certificate hostname against the discovered server hostname. Job HMAC uses that server's own token.
+- Each server/printer pair gets a distinct Windows queue, loopback port and local durable spool folder. Credentials and spool data are isolated per server.
+- The required Windows printer driver must already be installed. The client does not download or silently install drivers.
+- Windows may display an administrator approval prompt when a printer queue is created; the user/admin must approve it.
+- To disable automatic installation, create an empty `auto_install.disabled` file inside `C:\ProgramData\PrintTunnel\`. Remove it to re-enable deployment.
+- Legacy setups using one shared `client.token` are not automatically migrated. Provision each server into its own folder before using automatic installation.
+- Deployment is attempted once per server/printer during a client process lifetime. After fixing missing credentials, driver or permissions, restart the client to retry.
+
+
+## Live printer and server health monitoring
+
+- The client expires a server from its online list after six seconds without a discovery beacon and displays an offline notice. When the same trusted server ID is rediscovered, it is reported as reconnected and its latest IP/hostname endpoint is atomically written to the existing per-server/per-printer bridge configuration.
+- The local RAW bridge reloads that endpoint before sending each queued job. TLS certificate validation and the per-server HMAC token remain mandatory after an IP change; discovery alone never grants trust.
+- The local TCP listener automatically retries binding/listening after an interruption. Durable jobs remain on disk and the sender retries network failures without creating a new job ID.
+- The server refreshes Windows printer status and queue counts every ten seconds, publishes its current printer list every 1.5 seconds, and logs status transitions. A disappeared printer is removed from discovery; an offline Windows queue remains visible with its reported status.
+- This monitoring is best-effort and LAN broadcast discovery is limited to networks that pass UDP broadcast traffic. Firewalls, VLAN boundaries, sleep settings, Windows spooler state and printer drivers can still affect reachability.
+
+
+## Persistent server and printer identities
+
+- The server stores its stable UUID in `C:\ProgramData\PrintTunnel\server_id`. On first upgrade, the previous deterministic server UUID is migrated into this file so existing per-server credential folders and enrolled clients are not invalidated.
+- Each Windows printer queue receives its own persistent `printer_id`, stored in `identities.sqlite3`. Two queues using the same manufacturer/model remain distinct.
+- The current identity type is `windows_queue`: it identifies the configured Windows queue, not cryptographic proof of a physical USB device. USB serial/PnP instance identifiers are not guaranteed to be exposed for every printer and require device-specific Windows mapping before they can be treated as hardware identity.
+- Do not delete `server_id` or `identities.sqlite3` during upgrades or backups. Restoring these files preserves server and queue identity.
+- The identity-only phase initially lacked client mutual TLS; the later section below documents the implemented per-client mTLS enrollment and printer ACL workflow.
+
+
+## Per-client mutual TLS authentication and printer permissions
+
+The secure job listener now requires a client certificate (TLS mutual authentication). A valid server certificate/token alone is no longer sufficient to submit a job.
+
+### Enroll a client (run on the printer server)
+
+Run from an elevated PowerShell window in the project folder. Use the stable `printer_id` shown in the server's discovery beacon/log or the client discovery list. Repeat `--printer-id` to authorize more than one printer:
+
+```powershell
+python enroll_print_client.py --name "Office PC 01" --printer-id "11111111-2222-4333-8444-555555555555" --output "C:\\PrintTunnelEnrollments\\Office-PC-01"
+```
+
+The enrollment folder contains `server.crt`, `server.token`, `client.crt`, `client.key` and `enrollment.json`. Transfer it using a protected administrative share or offline media. On the client, place these files in:
+
+```
+C:\\ProgramData\\PrintTunnel\\servers\\<server_id>\\
+```
+
+Keep `client.key` secret and readable only by the intended client account and administrators. Never copy one client's private key to another device. The enrollment utility registers the certificate fingerprint and printer allow-list in the server's `clients.sqlite3` database. The server private key remains on the server.
+
+### Revoke a client or change its printer access
+
+Run these commands on the server:
+
+```powershell
+python manage_print_clients.py --revoke-client "<client_uuid>"
+python manage_print_clients.py --grant-printer "<client_uuid>" "<printer_uuid>"
+python manage_print_clients.py --revoke-printer "<client_uuid>" "<printer_uuid>"
+```
+
+Revoking a client disables its certificate immediately for new TLS print sessions. Printer permissions are checked against the authenticated certificate and the exact `printer_id` included in the signed job metadata. The job HMAC also covers the printer UUID, preventing a job from being redirected to another queue without invalidating its signature. Decisions are recorded in `clients.sqlite3` (`print_audit` table).
+
+### Security and migration notes
+
+- Existing client installations that have only `server.crt` and `server.token` will no longer be able to submit jobs. Enroll each client and provision its own `client.crt` and `client.key` before upgrading that client.
+- Every client must have a distinct certificate and private key. Never reuse credentials across client computers.
+- The current self-signed server certificate also acts as the local signing trust anchor for client certificates. Protect `server.key` as a CA private key. Replacing it requires re-enrolling clients.
+- The current printer identity is a persistent Windows queue UUID, not a guaranteed physical USB serial number. A model/brand match is never used as authorization.
+- Discovery beacons remain unauthenticated locators. A discovered server cannot install itself as trusted: the client still requires manually provisioned per-server trust and client credentials.
+- Protect `clients.sqlite3`, `server.key`, client private keys and enrollment exports with Windows ACLs and backups. This code does not yet integrate private keys with Windows Certificate Store/DPAPI; enrollment file transfer and ACL hardening remain administrator responsibilities.
+- A failed mutual-TLS handshake is rejected before job bytes are accepted. A trusted but unenrolled, revoked, or printer-unauthorized certificate is rejected before the job is stored.
