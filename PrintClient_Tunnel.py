@@ -42,6 +42,8 @@ class PrintClientApp:
         self.auto_install_pending = set()
         self.auto_install_attempted = set()
         self.auto_install_lock = threading.Lock()
+        self.last_notice = ""
+        self.notice_until = 0.0
 
         tk.Label(root, text="Print Tunnel Client", font=("Arial", 16, "bold")).pack(pady=8)
         self.status = tk.Label(root, text="Searching for all Print Tunnel servers...", bg="#ffc107", pady=8)
@@ -124,7 +126,8 @@ class PrintClientApp:
                 if kind == "error":
                     self.status.configure(text=value, bg="#dc3545", fg="white")
                 elif kind == "notice":
-                    self.status.configure(text=value, bg="#0d6efd", fg="white")
+                    self.last_notice = value
+                    self.notice_until = time.time() + 6.0
         except queue.Empty:
             pass
 
@@ -137,10 +140,13 @@ class PrintClientApp:
                 self.listbox.insert(tk.END, label)
         server_count = len(server_snapshot)
         printer_count = len(self.rows)
-        self.status.configure(
-            text=f"Connected to {server_count} server(s) | {printer_count} printer(s) discovered",
-            bg="#198754" if server_count else "#dc3545", fg="white"
-        )
+        if self.last_notice and time.time() < self.notice_until:
+            status_text = self.last_notice
+            status_color = "#0d6efd"
+        else:
+            status_text = f"Connected to {server_count} server(s) | {printer_count} printer(s) discovered"
+            status_color = "#198754" if server_count else "#dc3545"
+        self.status.configure(text=status_text, bg=status_color, fg="white")
         self.install_button.configure(state="normal" if self.rows else "disabled")
         if self.root.winfo_exists():
             self.root.after(1000, self.refresh_ui)
