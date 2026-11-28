@@ -309,7 +309,7 @@ class App:
                     try:
                         conn.settimeout(2)
                         data=conn.recv(32)
-                        if data.strip()==b"PING": conn.sendall(b"PONG\\n")
+                        if data.strip()==b"PING": conn.sendall(b"PONG\n")
                     except Exception:
                         pass
                     finally: conn.close()
