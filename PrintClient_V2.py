@@ -13,7 +13,7 @@ class App:
         self.lock=threading.RLock()
         self.server=None; self.printers=[]; self.last_ack=0
         self.connected=False; self.last_health=False; self.last_health_check=0
-        self.last_queue_sync=0; self.queue_sync_busy=False
+        self.last_queue_sync=0; self.queue_sync_busy=False; self.printer_signature=None
         self.device=socket.gethostname()
         root.title("Print Tunnel Client"); root.geometry("500x300")
         root.protocol("WM_DELETE_WINDOW",self.hide_window)
@@ -78,8 +78,11 @@ class App:
                     with self.lock:
                         self.server=info.get("server") or addr[0]
                         self.printers=self.valid_printers(info.get("printers",[]))
+                        signature=tuple(sorted((p["name"],p["port"],p["driver"]) for p in self.printers))
+                        changed=signature!=self.printer_signature
+                        self.printer_signature=signature
                         self.last_ack=time.time()
-                    if time.time()-self.last_queue_sync>=20 and not self.queue_sync_busy:
+                    if (changed or time.time()-self.last_queue_sync>=20) and not self.queue_sync_busy:
                         self.queue_sync_busy=True
                         threading.Thread(target=self.sync_printer_queues,daemon=True).start()
             except socket.timeout:
