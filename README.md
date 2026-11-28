@@ -230,3 +230,14 @@ The packaging configuration is committed, but the EXE artifacts must be built an
 **Trust boundary:** this mode intentionally allows every device that can receive the LAN beacon and reach the printer ports. Any such device can obtain the token and submit print jobs. Use only on a trusted, isolated Private LAN, never guest/public Wi-Fi or a network with untrusted devices. Discovery is not independently authenticated, so a hostile device on the same LAN could spoof the first beacon. Use mutual per-client authentication instead where that risk is unacceptable.
 
 Windows may still request administrator approval when adding a printer queue, and the matching driver must already be installed on the client. This change removes manual certificate/token setup; it cannot bypass Windows security prompts or install unavailable vendor drivers.
+
+## Zero-touch reliability and startup (latest behavior)
+
+- The first discovery of a server pins its certificate and token to that stable server ID. Subsequent beacons with changed credentials are rejected instead of silently replacing the pin. This is trust-on-first-use (TOFU): the first UDP beacon is not independently authenticated.
+- The server and client register themselves to start at the current Windows user's next sign-in. The client starts and supervises one local bridge process; its lock prevents duplicate bridge supervisors.
+- Printer installation requests are serialized so several discovered printers do not trigger stacked UAC prompts. Failed installation attempts are retried with bounded backoff rather than being permanently marked complete.
+- The client waits for the elevated Windows printer setup to finish and reports missing drivers, UAC cancellation and installation errors. The bridge starts after the elevated installation succeeds.
+- This default open-LAN mode deliberately permits any device on the trusted LAN to print. Do not use guest Wi-Fi, public networks or LANs with untrusted devices. A hostile device could impersonate the server during the very first UDP discovery; TOFU only protects against later silent credential changes.
+- Startup registration is per-user and begins after sign-in; it is not a Windows service and does not run before login. Windows may still require administrator approval once to install each printer queue. The correct vendor driver must already be installed on the client.
+- Re-keying a server requires an administrator to remove that server's specific pinned folder under `C:\\ProgramData\\PrintTunnel\\servers\\` on each client before rediscovery. Never delete the whole PrintTunnel state folder because it contains identities and queued jobs.
+- CI compilation and unit tests cannot validate USB hardware, Windows driver behavior, firewall policy, SmartScreen or real printed output. Test on the actual PCs and printer models before relying on it.
