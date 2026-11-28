@@ -218,3 +218,15 @@ The script installs the packages from `requirements.txt` and PyInstaller, then c
 ### Validation note
 
 The packaging configuration is committed, but the EXE artifacts must be built and smoke-tested on a Windows machine. Verify server startup, client discovery, client enrollment, printer installation, printing, tray behavior, restart recovery and antivirus/SmartScreen behavior before production rollout.
+
+
+## Zero-touch LAN mode
+
+- Start the server on the PC connected to the USB printer, then start the client on another PC on the same LAN.
+- The server includes its TLS certificate and per-installation job token in its LAN discovery beacon.
+- The client saves these automatically under `C:\ProgramData\PrintTunnel\servers\<server_id>\` and prepares discovered printer queues.
+- Manual certificate/token copying and per-client enrollment are not required in this mode.
+
+**Trust boundary:** this mode intentionally allows every device that can receive the LAN beacon and reach the printer ports. Any such device can obtain the token and submit print jobs. Use only on a trusted, isolated Private LAN, never guest/public Wi-Fi or a network with untrusted devices. Discovery is not independently authenticated, so a hostile device on the same LAN could spoof the first beacon. Use mutual per-client authentication instead where that risk is unacceptable.
+
+Windows may still request administrator approval when adding a printer queue, and the matching driver must already be installed on the client. This change removes manual certificate/token setup; it cannot bypass Windows security prompts or install unavailable vendor drivers.
