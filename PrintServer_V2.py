@@ -193,7 +193,8 @@ class App:
             jid,received,ip,device,printer,size,status,attempts,error,path=row
             counts[status]=counts.get(status,0)+1
             self.table.insert("","end",iid=jid,values=(received,ip,device,printer,size,status,attempts))
-        self.summary.configure(text="Jobs: %d | Connected clients: %d | "%(len(rows),len(self.clients))+" | ".join("%s: %d"%(k,v) for k,v in sorted(counts.items())))
+        self.job_summary="Jobs: %d | "%len(rows)+" | ".join("%s: %d"%(k,v) for k,v in sorted(counts.items()))
+        self.summary.configure(text=self.job_summary+" | Connected clients: %d"%len(self.clients))
         for item in self.client_table.get_children(): self.client_table.delete(item)
         now=time.time()
         for ip,info in list(self.clients.items()):
@@ -212,7 +213,7 @@ class App:
         for item in self.client_table.get_children(): self.client_table.delete(item)
         for ip,info in self.clients.items():
             self.client_table.insert("","end",values=(ip,info["device"],time.strftime("%H:%M:%S",time.localtime(info["last_seen"]))))
-        self.summary.configure(text=self.summary.cget("text").split(" | Connected clients:")[0]+" | Connected clients: %d"%len(self.clients))
+        self.summary.configure(text=getattr(self,"job_summary","Jobs")+" | Connected clients: %d"%len(self.clients))
         self.root.after(1000,self.refresh_clients)
 
     def show_details(self,event=None):
