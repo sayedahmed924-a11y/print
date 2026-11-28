@@ -25,11 +25,15 @@ def build_config(server, printer, state_dir):
     printer_name = str(printer.get("name") or "").strip()
     if not driver or not printer_name:
         raise ValueError("Printer name and driver are required")
+    if not printer.get("printer_id"):
+        raise ValueError("Discovered printer is missing its stable printer_id")
 
     credential_dir = os.path.join(state_dir, "servers", server_id)
     ca_file = os.path.join(credential_dir, "server.crt")
     token_file = os.path.join(credential_dir, "server.token")
-    if not (os.path.isfile(ca_file) and os.path.isfile(token_file)):
+    client_cert_file = os.path.join(credential_dir, "client.crt")
+    client_key_file = os.path.join(credential_dir, "client.key")
+    if not all(os.path.isfile(path) for path in (ca_file, token_file, client_cert_file, client_key_file)):
         raise FileNotFoundError(
             "Trusted credentials are missing. Copy this server's server.crt and "
             "server.token to PrintTunnel\\servers\\" + server_id
@@ -40,6 +44,9 @@ def build_config(server, printer, state_dir):
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "-", printer_name).strip("-")[:90] or "Printer"
     return {
         "server_id": server_id,
+        "printer_id": str(printer["printer_id"]),
+        "client_cert_file": client_cert_file,
+        "client_key_file": client_key_file,
         "server_ip": str(server["ip"]),
         "server_hostname": str(server.get("hostname") or server["ip"]),
         "remote_port": port,
